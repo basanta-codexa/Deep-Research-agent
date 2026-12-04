@@ -30,7 +30,12 @@ from research_agent.tools.web import make_subagent_tools
 from .dataset import DEFAULT_PATH, EvalItem, category_counts, load_dataset
 from .harness import load_record, run_item, write_artifacts, write_item
 from .manifest import collect_manifest
-from .metrics import RunRecord, summarize, to_markdown
+from .metrics import (
+    RunRecord,
+    provider_unavailable,
+    summarize,
+    to_markdown,
+)
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -197,28 +202,6 @@ async def preflight(settings: Settings, *, check_judge: bool = True) -> int:
                 await client.aclose()
             except Exception:
                 pass
-
-
-PROVIDER_UNAVAILABLE = (
-    "HTTP 401",
-    "HTTP 402",
-    "HTTP 403",
-    "HTTP 429",
-    "Insufficient credits",
-    "free-models-per-day",
-)
-
-
-def provider_unavailable(record: RunRecord) -> bool:
-    """Whether one failure means the rest of the batch cannot succeed.
-
-    A missing key, empty credit balance, or exhausted daily free tier is not a
-    property of this question. Continuing turns one provider problem into thirty
-    red rows and an hour of retries. A plain HTTP 400 is excluded: that can be a
-    malformed prompt for one question, not a dead account.
-    """
-    message = (record.error or "").lower()
-    return any(marker.lower() in message for marker in PROVIDER_UNAVAILABLE)
 
 
 def reusable_record(

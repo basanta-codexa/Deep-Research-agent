@@ -25,8 +25,11 @@ from evals.metrics import (
     RunRecord,
     citation_coverage,
     citation_precision,
+    classify_failure,
     compare,
+    failure_counts,
     keyword_recall,
+    provider_unavailable,
     strict_support_rate,
     support_rate,
     summarize,
@@ -658,6 +661,90 @@ def make_record(**overrides) -> RunRecord:
 def test_support_rate_counts_partial_as_supported():
     record = make_record()
     assert support_rate(record) == pytest.approx(0.8)
+
+
+def failed(**overrides) -> RunRecord:
+    payload = {"ok": False, "report_ok": False, "citations": 0}
+    payload.update(overrides)
+    return make_record(**payload)
+
+
+def test_classifier_keeps_the_specific_writer_cause_ahead_of_its_symptoms():
+    empty = failed(
+        writer_errors=[
+            "no_citations: the draft cites no evidence id",
+            "empty_draft: the writer returned no markdown",
+        ]
+    )
+
+    assert classify_failure(empty) == "empty_draft"
+    assert (
+        classify_failure(failed(writer_errors=["no_citations: no ids"]))
+        == "no_citations"
+    )
+    assert (
+        classify_failure(failed(writer_errors=["uncited_paragraph: no citation"]))
+        == "uncited_prose"
+    )
+    assert (
+        classify_failure(failed(writer_errors=["missing_section: no Summary"]))
+        == "writer_contract"
+    )
+
+
+def test_classifier_names_the_run_level_causes():
+    assert (
+        classify_failure(
+            failed(
+                error="timeout after 600s",
+                stage_errors={"pipeline": "timeout after 600s"},
+            )
+        )
+        == "timeout"
+    )
+    assert (
+        classify_failure(failed(error="plan: PermanentLLMError: HTTP 402: no credits"))
+        == "provider_unavailable"
+    )
+    assert provider_unavailable(
+        failed(error="plan: PermanentLLMError: HTTP 402: no credits")
+    )
+    assert (
+        classify_failure(failed(stage_errors={"verify": "LLMError: HTTP 429: slow"}))
+        == "provider_unavailable"
+    )
+    assert (
+        classify_failure(failed(stage_errors={"verify": "ValueError: bad json"}))
+        == "stage_error"
+    )
+    assert (
+        classify_failure(failed(error="plan: ValueError: boom"))
+        == "pipeline_error"
+    )
+    assert classify_failure(failed(citations=3)) == "unknown"
+    assert classify_failure(make_record()) is None
+
+
+def test_failure_counts_include_only_observed_kinds_in_a_stable_order():
+    records = [
+        make_record(),
+        failed(error="timeout after 600s"),
+        failed(writer_errors=["empty_draft: no markdown"]),
+        failed(writer_errors=["empty_draft: no markdown"]),
+    ]
+
+    assert failure_counts(records) == {"timeout": 1, "empty_draft": 2}
+    assert summarize(records)["failures"] == {"timeout": 1, "empty_draft": 2}
+    assert failure_counts([make_record()]) == {}
+
+
+def test_markdown_lists_failure_buckets_and_omits_absent_ones():
+    summary = summarize([make_record(), failed(error="timeout after 600s")])
+
+    markdown = to_markdown(summary)
+
+    assert "failures: timeout 1" in markdown
+    assert "empty_draft" not in markdown
 
 
 def test_support_rate_is_zero_when_nothing_was_judged():

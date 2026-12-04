@@ -131,6 +131,94 @@ def successful(record: RunRecord) -> bool:
 
 
 # --------------------------------------------------------------------------- #
+# failure taxonomy
+# --------------------------------------------------------------------------- #
+# Order matters: the first matching bucket wins. `empty_draft` precedes
+# `no_citations` because an empty draft also reports "no citations", and the
+# empty draft is the cause, not the symptom.
+FAILURE_KINDS = (
+    "provider_unavailable",
+    "timeout",
+    "empty_draft",
+    "no_citations",
+    "uncited_prose",
+    "writer_contract",
+    "stage_error",
+    "pipeline_error",
+    "unknown",
+)
+
+# Same account-level signals the eval runner uses to abort a batch. Kept here
+# so the classifier and the fail-fast path cannot disagree.
+PROVIDER_MARKERS = (
+    "http 401",
+    "http 402",
+    "http 403",
+    "http 429",
+    "insufficient credits",
+    "free-models-per-day",
+    "rate limit",
+    "payment required",
+    "unauthorized",
+)
+
+
+def failure_text(record: RunRecord) -> str:
+    parts = [record.error or "", *record.stage_errors.values(), *record.writer_errors]
+    return " ".join(parts).lower()
+
+
+def provider_unavailable(record: RunRecord) -> bool:
+    text = failure_text(record)
+    return any(marker in text for marker in PROVIDER_MARKERS)
+
+
+def classify_failure(record: RunRecord) -> str | None:
+    """Name why a record failed, using only what the artifact already stores.
+
+    The string is a bucket, not a root cause: `provider_unavailable` says the
+    account or quota failed, not which upstream returned what. The raw message
+    stays in `record.error` and `writer_errors`.
+    """
+    if successful(record):
+        return None
+
+    if provider_unavailable(record):
+        return "provider_unavailable"
+    text = failure_text(record)
+    if "timeout" in text or "timed out" in text:
+        return "timeout"
+
+    codes = [error.split(":", 1)[0].strip() for error in record.writer_errors]
+    if "empty_draft" in codes:
+        return "empty_draft"
+    if "no_citations" in codes:
+        return "no_citations"
+    if "uncited_paragraph" in codes:
+        return "uncited_prose"
+    if record.writer_errors:
+        return "writer_contract"
+
+    if record.stage_errors:
+        return "stage_error"
+    if record.error:
+        return "pipeline_error"
+    if record.citations == 0 and not record.report_ok:
+        return "no_citations"
+    return "unknown"
+
+
+def failure_counts(records: list[RunRecord]) -> dict[str, int]:
+    """Only observed kinds, in a stable order. Empty means no failures."""
+    counts: dict[str, int] = {}
+    for record in records:
+        kind = classify_failure(record)
+        if kind is not None:
+            counts[kind] = counts.get(kind, 0) + 1
+    return {kind: counts[kind] for kind in FAILURE_KINDS if kind in counts}
+
+
+# --------------------------------------------------------------------------- #
 # aggregate
 # --------------------------------------------------------------------------- #
 def _mean(values: list[float]) -> float:
@@ -316,6 +404,7 @@ def summarize(
                 "unjudged",
             )
         },
+        "failures": failure_counts(records),
         "by_category": _by_category(records),
     }
     if bootstrap:
@@ -503,6 +592,13 @@ def to_markdown(summary: dict, title: str = "Eval summary") -> str:
         lines.append(
             "judged claims: "
             + ", ".join(f"{name} {count}" for name, count in verdicts.items())
+        )
+        lines.append("")
+    failures = summary.get("failures") or {}
+    if failures:
+        lines.append(
+            "failures: "
+            + ", ".join(f"{kind} {count}" for kind, count in failures.items())
         )
         lines.append("")
     lines.append("| category | n | success | support | tokens |")

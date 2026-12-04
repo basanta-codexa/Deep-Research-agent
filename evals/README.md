@@ -25,6 +25,7 @@ distribution, and a distribution is what a regression test can compare against.
 | `mean_tokens`, `mean_seconds` | token spend and latency per question | where the tokens went (see the trace) |
 | `mean_cost_usd` | dollars per question from `research_agent/pricing.py` | what you *paid* — a free tier is genuinely `$0` |
 | `cache_stats` | hits, misses, writes, rows and live rows per run | cache warmth, not answer quality; a big `--no-cache` delta can still be network variance |
+| `failures` | count per failure bucket (`empty_draft`, `timeout`, …) | why it failed, not how bad the answer was; overlapping signals are resolved by priority |
 
 Every rate also carries a **95% cluster-bootstrap interval over questions**
 (2,000 resamples, seed 7). Questions are the sampling unit because claims
@@ -61,6 +62,30 @@ python, testing, security, containers, performance). Each row:
 `must_not_include` is matched with a small negation guard: only the clause
 immediately before the phrase is inspected, so *"does not cancel"* does not count
 as *"cancel"*. It is a heuristic, and `tests/test_eval.py` pins its behaviour.
+
+## Failure taxonomy
+
+A failed record is also put in one bucket, so a run explains itself without
+re-reading six error strings:
+
+| bucket | meaning |
+| --- | --- |
+| `provider_unavailable` | 401/402/403/429, no credits, or an exhausted free tier |
+| `timeout` | the question or a stage exceeded its bound |
+| `empty_draft` | the writer returned no markdown |
+| `no_citations` | a draft was produced but cited nothing |
+| `uncited_prose` | the writer left a paragraph uncited |
+| `writer_contract` | the draft broke a format rule (title, sections, tables) |
+| `stage_error` | a named pipeline stage failed |
+| `pipeline_error` | the pipeline failed before a stage recorded details |
+| `unknown` | the artifact contains no usable signal |
+
+Buckets are ordered by cause, not symptom: an empty draft also emits
+`no_citations`, but it is counted once as `empty_draft`. The raw messages stay in
+`error`, `stage_errors` and `writer_errors`. Counts appear as `failures` in
+`summary.json` and as one line in `summary.md`. On the frozen baseline this
+recovers exactly its six known failures: 4 `empty_draft`, 1 `timeout`, 1
+`uncited_prose`.
 
 ## Running
 
