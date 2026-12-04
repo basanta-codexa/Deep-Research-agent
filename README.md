@@ -1,274 +1,267 @@
-# research-agent
+# Deep Research Agent
 
 [![CI](https://github.com/basanta-codexa/Deep-Research-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/basanta-codexa/Deep-Research-agent/actions/workflows/ci.yml)
 
-A deep research agent where **every claim is traceable to a source span and machine-checked**.
+A provider-agnostic research agent that turns a technical question into a cited
+report. It plans sub-questions, researches them in parallel, verifies quotes
+against the pages it actually read, and writes prose where every factual
+paragraph cites stored evidence. Built without an agent framework.
 
-Provider-agnostic (local Ollama by default), built from scratch — no agent framework.
+## How it works
+
+1. **Plan.** A planner splits the question into three to five sub-questions,
+   each with its own search query.
+2. **Research.** Sub-agents run in parallel. Each has a bounded tool loop, reads
+   pages through a search and fetch layer, and extracts findings with a source
+   URL, a quote, and character offsets into the cached page.
+3. **Verify.** Each quote is checked against the cached page text. A judge then
+   labels each claim as supported, partial, unsupported, or contradicted.
+4. **Write.** The writer sees evidence records and their IDs, never URLs or raw
+   page text. It must cite an allowed ID after every factual paragraph.
+5. **Check.** The draft is rejected if it contains an unknown citation, an
+   uncited paragraph, or a raw URL. A failed draft gets one repair attempt; if it
+   still fails, the report is marked not-ok and is not published.
+
+The writer cannot invent a citation. Every ID it emits resolves to a record
+whose quote was found in the fetched page, and in a full pipeline run only
+records that passed both the provenance check and the support judge are citable.
+Citation IDs are rendered as links to the exact character range in the stored
+source.
+
+Retrieval uses DuckDuckGo search, `httpx` fetches, `trafilatura` extraction, a
+SQLite cache, and an SSRF guard that rejects non-public addresses.
 
 ## Status
 
-| Step | Piece | State |
-| --- | --- | --- |
-| 1 | LLM provider abstraction + Ollama adapter | done |
-| 2 | Agent loop (ReAct) | done |
-| 3 | Tool registry (schema from signature + pydantic validation) | done |
-| 4 | Real retrieval: search, fetch, extract, cache, SSRF guard | done |
-| 5 | Planner (query decomposition) | done |
-| 6 | Parallel sub-agents (two-phase reader/extractor) | done |
-| 7 | Evidence store (dedupe + span verification) | done |
-| 8 | Report writer (citation-closed prose) | done |
-| 9 | Claim verifier (support + contradiction scan + trust tiers) | done |
-| 10 | Eval harness (30-question set, metrics, artifacts) | done |
-| 11 | Tracing + cost (spans, waterfall, token attribution) | done |
-| 11b | Live web UI (FastAPI + SSE, citation spotlight) | done |
-| 12 | Ablations | design ready; runs next |
-| 13 | Packaging + CI | done |
-| 14 | README with real numbers | done |
-
-See [ROADMAP.md](ROADMAP.md) for the full plan.
+| Area | State |
+| --- | --- |
+| Pipeline | Plan, parallel research, evidence verification, writing, and checks are implemented. |
+| Web interface | FastAPI and server-sent events; plain HTML, CSS, and JavaScript. |
+| Evaluation | A 30-question baseline and a six-question repair run are published with independent re-judging. |
+| Ablations | Runner flags and paired analysis are implemented; the runs are pending provider credit, so no ablation results are claimed. |
+| CI | Ruff and pytest on Python 3.11 and 3.12. |
 
 ## Quickstart
 
-```bash
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
-ollama serve                  # only needed for the local provider
-cp .env.example .env          # then set RA_PROVIDER and a key if using a hosted one
-.\venv\Scripts\python.exe -m examples.step5_planner
+Requires Python 3.11 or newer. Local Ollama needs no key; hosted providers do.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -e .
+Copy-Item .env.example .env
 ```
+
+On macOS or Linux, activate with `source .venv/bin/activate` and copy the
+environment file with `cp .env.example .env`.
+
+Set `RA_PROVIDER` in `.env` to `ollama`, `groq`, `openai`, or `openrouter`. The
+code default is `ollama`; `.env.example` starts on `groq`, so change it to the
+provider you use. For the local provider, start Ollama and make sure the
+configured model is pulled. For a hosted provider, set the matching key
+(`GROQ_API_KEY`, `OPENAI_API_KEY`, or `OPENROUTER_API_KEY`) or `RA_API_KEY`.
+
+Start the web interface:
+
+```bash
+python -m web.server
+# http://127.0.0.1:8000
+```
+
+Or run the tracing example, which executes one question and writes a report,
+trace, and cost breakdown:
+
+```bash
+python -m examples.step11_trace
+```
+
+## Configuration
+
+Settings come from environment variables with the `RA_` prefix, or from a local
+`.env`. Real environment variables take precedence.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `RA_PROVIDER` | `ollama` | `ollama`, `groq`, `openai`, or `openrouter` |
+| `RA_MODEL` | per provider | Generation model |
+| `RA_JUDGE_MODEL` | per provider | Cheaper model for support judging; empty means use `RA_MODEL` |
+| `RA_BASE_URL` | per provider | Provider endpoint |
+| `RA_API_KEY` | none | Key for hosted providers |
+| `GROQ_API_KEY` | none | Used automatically when `RA_PROVIDER=groq` |
+| `OPENAI_API_KEY` | none | Used automatically when `RA_PROVIDER=openai` |
+| `OPENROUTER_API_KEY` | none | Used automatically when `RA_PROVIDER=openrouter` |
+| `RA_TEMPERATURE` | `0.2` | Sampling temperature |
+| `RA_MAX_TOKENS` | provider default | Output token cap |
+| `RA_THINK` | `false` | Stream reasoning tokens from Ollama |
+| `RA_NUM_CTX` | `8192` | Ollama context window |
+| `RA_CACHE_TTL` | `86400` | Seconds a cached page or search stays fresh |
+| `RA_TIMEOUT` | `20` | Per-request network timeout |
+| `RA_WEB_TIMEOUT` | `360` | Wall-clock budget for one web run |
+| `RA_PRICE_INPUT` | none | USD per million prompt tokens; overrides the price table |
+| `RA_PRICE_OUTPUT` | none | USD per million completion tokens; must accompany the input price |
+
+`.env.example` documents the same settings.
+
+## Web interface
+
+![Web interface after a completed run](docs/web-run.png)
+
+The page streams the plan's sub-questions, each sub-agent's tool calls and
+sources, evidence and verdict counts, and the writing stage. Clicking a citation
+opens the source text and highlights the stored quote at its exact offsets.
+The interface is served directly from `web/` with no build step and no CDN
+dependencies.
+
+A run is stopped at `RA_WEB_TIMEOUT` seconds. The timeout cancels the runner and
+returns the partial trace, so a slow provider produces a diagnosable error
+instead of a hung page.
+
+## Evaluation
+
+The harness runs the full pipeline on 30 questions across eight software
+engineering categories: asyncio, Python, HTTP, databases, testing, security,
+containers, and performance. Questions are scored on whether a report was
+published, whether cited quotes support their claims, how much citable evidence
+was used, and whether known misconceptions appeared.
+
+Support is reported two ways: strict, where only `supported` verdicts count, and
+lenient, where `partial` also counts. The headline is strict support from an
+independent judge, not the run's self-judged number. Confidence intervals are
+95% cluster-bootstrap intervals over questions, using 2,000 resamples.
+
+### Baseline
+
+Published artifacts: [`evals/baseline-30/`](evals/baseline-30/).
+
+Generation used `openai/gpt-oss-20b` through OpenRouter. The in-run judge was the
+same 20b model. An independent re-judge used `openai/gpt-oss-120b`.
+
+| Metric | Self-judged (20b) | Independent (120b) | 95% CI (120b) |
+| --- | ---: | ---: | ---: |
+| Success rate | 80.0% (24/30) | 80.0% | 66.7%-93.3% |
+| Strict support | 81.1% | **73.1%** | 62.7%-82.2% |
+| Lenient support | 95.6% | 94.0% | 86.1%-99.0% |
+| Citation coverage | 81.3% | 81.3% | 67.7%-93.0% |
+| Citation precision | 100.0% | 97.5% | 93.6%-100.0% |
+| Keyword recall | 76.7% | 76.7% | 60.0%-90.0% |
+| Misconception hits | 0.0% | 0.0% | 0.0%-0.0% |
+
+The independent judge reviewed 150 cited claims: 113 supported, 31 partial, and 6
+unsupported, with no contradictions. Citation precision is 100% by construction
+in a normal run because the writer can only cite supported, provenance-verified
+records. The 97.5% figure is the independent judge's semantic assessment of those
+cited claims, and both numbers are kept because they measure different things.
+
+The baseline cost 980,354 tokens and 4,258 seconds (71 minutes), or 32,678
+tokens, 142 seconds, and $0.0023 per question. Total cost was $0.069.
+
+Six questions failed: four empty drafts, one 600-second timeout, and one report
+with uncited synthesis prose. The failures are documented in the published
+baseline rather than removed. The empty drafts came from hidden reasoning
+consuming the output budget, and the timeout came from an unbounded tool call.
+The pipeline now requests low reasoning effort from the writer, bounds every tool
+call at 60 seconds, instructs the writer to use cited prose instead of markdown
+tables or bullet lists, and records evidence gaps under Limitations.
+
+### Repair run
+
+A targeted rerun of the six failed questions published 6/6 reports
+([`evals/fixes-6/`](evals/fixes-6/)). The independent 120b judge measured 86.8%
+strict support (73.5%-97.6% CI) and 96.7% lenient support over 36 claims, with 30
+supported, 4 partial, and 2 unsupported. The set cost $0.0143, or $0.0024 per
+question.
+
+This is a repair check, not a replacement baseline. The questions were selected
+because they failed, so their success rate is not comparable to the 30-question
+sample. The frozen baseline remains the historical reference; ablations require a
+fresh post-fix control generated with the same code as the ablation runs.
+
+### Reproducing the evaluation
+
+```powershell
+$env:RA_PROVIDER='openrouter'
+$env:RA_MODEL='openai/gpt-oss-20b'
+$env:RA_JUDGE_MODEL='openai/gpt-oss-20b'
+python -m evals.run --preflight
+python -m evals.run --all --out evals/runs/baseline-30 --concurrency 2 --timeout 600 --verbose
+python -m evals.rejudge evals/runs/baseline-30 --judge-model openai/gpt-oss-120b
+```
+
+Each question writes `record.json` as soon as it finishes. `--resume` keeps
+completed rows and retries failures or missing questions; a changed question
+invalidates its old record. `--keep-failures` preserves failed rows.
+
+Every run also writes `summary.json`, `summary.md`, and `manifest.json`. The
+manifest records the git commit and branch, dataset SHA-256, selected subset hash,
+pipeline settings, and runtime versions. The API key is recorded only as `set` or
+`missing`.
+
+The ablation flags are `--single-agent`, `--no-verify`, and `--no-cache`, and the
+chosen flags are recorded in `summary.json`. With `--no-verify`, support is `n/a`
+rather than `0%`; use `evals.rejudge` to score those runs independently. The
+design and analysis method are in [`evals/ablations.md`](evals/ablations.md).
+
+## Tracing and cost
+
+Every run produces a span tree from pipeline to stage to sub-agent to LLM call or
+tool call. `trace.json` holds the data; `trace.html` is a self-contained
+waterfall with per-stage token tables, per-model cost, the critical path, and the
+slowest calls.
+
+```bash
+python -m examples.step11_trace
+# reports/trace.json
+# reports/trace.html
+```
+
+Tokens are counted once, on LLM spans; stage totals roll up without double
+counting. A model missing from the price table produces `n/a` and names the
+model instead of reporting `$0.00`. Prices reflect this deployment and can be
+overridden with `RA_PRICE_INPUT` and `RA_PRICE_OUTPUT`.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `research_agent/` | Pipeline, planner, sub-agents, evidence store, writer, verifier, tracing, and provider adapters |
+| `research_agent/llm/` | Ollama and OpenAI-compatible adapters with shared retry handling |
+| `research_agent/retrieval/` | Search, fetch, extraction, SQLite cache, and SSRF guard |
+| `evals/` | Dataset, runner, metrics, re-judge, ablation design, and published run artifacts |
+| `web/` | FastAPI server and the browser interface |
+| `examples/` | Step-by-step scripts for individual pipeline stages |
+| `tests/` | Deterministic offline test suite |
 
 ## Development
 
 ```bash
-.\venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\venv\Scripts\python.exe -m ruff check .
-.\venv\Scripts\python.exe -m pytest
+pip install -e ".[dev]"
+python -m ruff check .
+python -m pytest
 ```
 
-The package metadata is in [`pyproject.toml`](pyproject.toml); CI runs lint and
-the test suite on Python 3.11 and 3.12 for every push and pull request.
+The suite has 205 tests and runs without an API key or network access. Model
+calls are replaced by scripted fake clients. CI runs the same lint and test
+commands on Python 3.11 and 3.12 for every push and pull request.
 
-## Live web UI
+## Limitations
 
-```bash
-.\venv\Scripts\python.exe -m web.server
-# open http://127.0.0.1:8000
-```
+- Support labels come from an LLM judge. The independent re-judge reduces
+  self-judging bias but does not eliminate judge error.
+- The baseline contains 30 questions. Confidence intervals are correspondingly
+  wide, and the set can detect large regressions more reliably than small ones.
+- The frozen baseline predates several writer and tool fixes. Post-fix
+  measurements require a new control run.
+- Ablation results are not available yet. The harness exists, but the runs need
+  provider credit.
+- Retrieval quality depends on search providers, page availability, and
+  extraction. A missing source becomes an evidence gap, not an invented claim.
+- Cost figures use this deployment's price table and may differ from vendor list
+  prices.
 
-Type a question and watch the run stream in: the plan's sub-questions, each
-sub-agent's tool calls and sources, evidence and verdict counts, then the
-writing stage. Plain HTML/CSS/JS — no build step, no framework, no CDN.
+## Documentation
 
-![A finished run: plan, sub-agents, tool calls, failed fetch, and stats](docs/web-run.png)
-
-The screenshots are a real run (`openai/gpt-oss-20b`, free tier): 2m 8s,
-26 model calls, 25,011 tokens, 4/4 cited claims judged supported, and one
-`read_source` tool call that timed out and is shown as an error instead of
-being hidden.
-
-![The finished report with clickable citation chips](docs/web-report.png)
-
-Clicking a citation opens the page text the agent actually read and highlights
-the stored quote at its exact character offsets:
-
-![Source drawer with the exact quote highlighted at characters 24-285](docs/web-source.png)
-
-That interaction is the project thesis. The span was computed when the evidence
-was stored; the browser receives `{start, end}` and paints that range. It never
-searches the page for the quote, so a wrong span would be visibly wrong instead
-of silently plausible.
-
-How it is wired:
-
-* `Tracer` accepts listeners. The SSE endpoint subscribes to span start/end and
-  pushes events into a queue, so the UI required no callbacks in planning,
-  research, verification or writing.
-* Stage spans carry semantic attributes (sub-questions, findings, verdict
-  counts, word/citation counts). The timeline renders what the trace already
-  records; the UI is a second reader of the same data as `trace.json`.
-* One consumer loop with result/error sentinels, so "queue is empty" never
-  means "still thinking". A timeout cancels the runner and emits the partial
-  trace instead of hanging the browser.
-* `create_app(pipeline=...)` accepts a fake pipeline, so the UI's tests run
-  offline with no API key.
-
-A run is hard-stopped at `RA_WEB_TIMEOUT` seconds (default 360). The timeout
-cancels the runner and returns the partial trace, so a slow model produces a
-diagnosable error instead of a hung page. If the server itself is restarted
-mid-run, the page says the connection closed and shows how many events arrived
-and which one was last — it does not claim the run produced no report.
-
-## Config
-
-All via environment variables (prefix `RA_`) or a local `.env` (gitignored; real
-env vars win). `.env.example` documents the minimum.
-
-| Var | Default | Meaning |
-| --- | --- | --- |
-| `RA_PROVIDER` | `ollama` | `ollama`, `groq`, `openai`, or `openrouter` |
-| `RA_MODEL` | per provider | model name |
-| `RA_JUDGE_MODEL` | per provider | cheaper model for classification calls (support judging); empty = same as `RA_MODEL` |
-| `RA_BASE_URL` | per provider | server URL |
-| `RA_API_KEY` | – | key for hosted providers |
-| `GROQ_API_KEY` | – | used automatically when `RA_PROVIDER=groq` |
-| `OPENROUTER_API_KEY` | – | used automatically when `RA_PROVIDER=openrouter` |
-| `RA_TEMPERATURE` | `0.2` | sampling temperature |
-| `RA_MAX_TOKENS` | provider default | output cap |
-| `RA_THINK` | `false` | stream reasoning tokens (Ollama) |
-| `RA_NUM_CTX` | `8192` | Ollama context window |
-| `RA_CACHE_TTL` | `86400` | seconds a cached page/search stays fresh |
-| `RA_TIMEOUT` | `20` | per-request network timeout |
-| `RA_WEB_TIMEOUT` | `360` | wall-clock budget for one web-UI run, in seconds |
-| `RA_PRICE_INPUT` | – | USD per 1M prompt tokens; overrides the built-in price table |
-| `RA_PRICE_OUTPUT` | – | USD per 1M completion tokens; must be set with the input price |
-
-## Evals
-
-30 questions across 8 software-engineering categories, run through the full
-pipeline (plan → research → verify → write).
-
-```bash
-.\venv\Scripts\python.exe -m evals.run --dry-run          # show the dataset
-.\venv\Scripts\python.exe -m evals.run --sample 10 --seed 7
-.\venv\Scripts\python.exe -m evals.run --all              # the whole set
-.\venv\Scripts\python.exe -m evals.run --all --single-agent --out evals/runs/no-planner
-.\venv\Scripts\python.exe -m evals.run --all --no-verify --out evals/runs/no-verify
-.\venv\Scripts\python.exe -m evals.run --all --no-cache --out evals/runs/no-cache
-.\venv\Scripts\python.exe -m evals.run --resume --out evals/runs/sample10
-.\venv\Scripts\python.exe -m evals.compare evals/runs/a/summary.json evals/runs/b/summary.json
-```
-
-Each question writes `record.json` as soon as it finishes, so `--resume` keeps
-finished rows and re-runs failures or missing questions. A changed question
-invalidates its old record. `--keep-failures` keeps failed rows instead.
-
-The ablation flags are explicit and recorded in `summary.json`: `--single-agent`
-skips the planner and uses one research thread; `--no-verify` skips support
-judging but keeps the quote-in-page gate; `--no-cache` disables retrieval
-caching. With `--no-verify`, support is `n/a`, not `0%`; use `evals.rejudge`.
-
-`evals.compare` exits non-zero when a regression is detected (citation precision
-below 1.0, any unsupported citation, or a drop in success/support rate), so it
-can gate CI once step 13 wires it up.
-
-Support verdicts are self-judged by default. Before quoting them, replay them
-with a different model: `python -m evals.rejudge evals/runs/<run> --judge-model <model>`.
-It writes a separate `<run>/rejudge/` summary and leaves the original untouched.
-
-### Baseline: 30 questions (`--all`)
-
-Published artifacts: [`evals/baseline-30/`](evals/baseline-30/).
-
-| | |
-| --- | --- |
-| generation | `openai/gpt-oss-20b` via OpenRouter |
-| published | **24/30** reports, 6 failures |
-| self-judged support (20b) | 95.6% lenient / 81.1% strict |
-| independent re-judge (120b) | **94.0% lenient / 73.1% strict** |
-| 95% CI, strict (120b) | 62.7%-82.2% |
-| verdicts (120b) | 113 supported, 31 partial, 6 unsupported, 0 contradicted |
-| citations | 150 cited claims; 6 judged unsupported by 120b; judge-based precision 97.5% |
-| keyword recall / coverage | 76.7% / 81.3% |
-| misconception hits | 0 |
-| budget | 32,678 tokens, 142 s, $0.0023 per question (71 min, $0.069 total) |
-
-The independent judge is the headline: **73.1%** of claims were strictly
-supported by the quote the report cited, not the 81.1% the run reports about
-itself. The wide interval is honest: 30 questions can show a large regression,
-not a two-point one.
-
-Six questions failed, and all six are documented rather than dropped: four
-writer empty drafts caused by hidden reasoning consuming the output budget, one
-600 s research timeout caused by an unbounded tool call, and one report whose
-prose went beyond its evidence. The writer now requests low reasoning effort,
-every tool call has a 60 s bound, and `evals.rejudge` skips records with no
-evidence instead of aborting the run.
-
-A targeted rerun of those six with the fixes published **6/6** reports
-([`evals/fixes-6/`](evals/fixes-6/)). The independent 120b judge put strict
-support on that repair set at **86.8%** (73.5%-97.6% CI) over 36 claims, with 2
-unsupported. The repair set is a check that the fixes worked, not a replacement
-for the frozen 30-question baseline.
-
-The earlier 10-question sample is still useful for one reason: it caught the
-full-width-bracket bug. One report typeset `【ev_…】`, the ASCII extractor saw no
-ids, and it shipped with zero machine-readable citations while every check
-passed. Citations are now normalised at the boundary and a draft with no ids is
-a hard `no_citations` error, with regression tests on both.
-
-Reported per run:
-
-| Metric | What it means |
-| --- | --- |
-| success rate | report published, checks passed, at least one citation |
-| claim support | share of judged claims the quote supports, counting partial |
-| strict claim support | share of judged claims the quote fully supports |
-| citation precision | **invariant**, micro-averaged over citations, must stay 1.0 |
-| citation coverage | share of citable evidence the report used |
-| keyword recall | proxy for coverage: expected terms present in the prose |
-| misconception hits | known-wrong phrases present, negation-aware |
-| tokens / seconds | cost and latency per question |
-
-Rates are macro (per question, then averaged), so one long run cannot hide ten
-short failures. They carry 95% cluster-bootstrap intervals over questions
-(2,000 resamples); with n=30 those intervals are wide, and that is the point.
-Citation precision is the exception — micro-averaged, because a
-report that cited nothing has no precision; that failure shows up in success
-rate instead. Every run writes `summary.json`, `summary.md` and `manifest.json`
-(the git commit, dataset hash, settings and package versions, with the API key
-recorded only as `set`/`missing`), plus `report.md`, `evidence.json`,
-`plan.json`, `trace.json` and `trace.html` per question under `evals/runs/`.
-
-## Tracing & cost
-
-A report says what the agent concluded. A trace says how it got there. Every run
-builds a span tree — `pipeline → plan/research/verify/write → sub-agent → LLM
-call or tool` — and writes it twice:
-
-- `trace.json` — the data (one object per span, parent ids, start/duration,
-  status, attributes, token usage, cost). Queryable and diffable.
-- `trace.html` — a self-contained waterfall (no server, no CDN, no build step)
-  with per-stage token tables, per-model cost, the critical path and the slowest
-  calls. Double-click it.
-
-Open a trace directly:
-
-```python
-from research_agent.pipeline import ResearchPipeline
-
-result = await pipeline.run(question)
-if result.trace is not None:
-    result.trace.save_html("trace.html")
-```
-
-Attribution rules that keep the numbers honest:
-
-- **Tokens are counted once.** Only LLM spans carry usage; stage totals roll up
-  their nearest stage. Summing every span would double-count each call.
-- **Unknown is not free.** A model missing from `research_agent/pricing.py`
-  makes the cost `n/a` and names the model — it never quietly becomes `$0.00`.
-  The Groq and Ollama entries are genuinely `0.0` (free tier / local), which is
-  a different statement from "we don't know".
-- **The critical path is a chain, not a call.** With parallel sub-agents, the
-  long pole is root → the child that ends last → its slowest child. That is what
-  to optimise; the slowest single call may be sitting off the critical path.
-
-Prices are what *this deployment* pays, not vendor list prices; override them
-with `RA_PRICE_INPUT` / `RA_PRICE_OUTPUT` (USD per 1M tokens) when you move to a
-paid tier.
-
-## Tests
-
-```bash
-.\venv\Scripts\python.exe -m pytest tests -q
-```
-
-The suite is deterministic and offline: no API key, no network. The LLM is
-replaced by a scripted fake client wherever a model would otherwise be called.
-It covers quote location (exact / normalized / fragment / missing), dedupe,
-the citable gate, draft checks (including full-width brackets and a draft with
-no citations), citation renumbering, failure-to-verdict mapping, the fail-closed
-path when a judge call errors, the JSON-mode fallback ladder, metric arithmetic,
-the regression gate, per-question timeouts in the eval harness, span nesting
-(including concurrent tasks), token attribution without double counting, the
-critical path, pricing/override math, and HTML escaping of model output.
+- [Evaluation methodology and metrics](evals/README.md)
+- [Ablation design and analysis](evals/ablations.md)
+- [Frozen 30-question baseline](evals/baseline-30/README.md)
+- [Six-question repair run](evals/fixes-6/README.md)
+- [Build roadmap](ROADMAP.md)
