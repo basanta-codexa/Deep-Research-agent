@@ -1,0 +1,4 @@
+# Published eval runs include self-contained trace.html waterfalls.
+# They are generated artifacts, not source, so keep them out of the
+# repository's language statistics and hide them in diffs by default.
+evals/**/*.html linguist-generated=true
