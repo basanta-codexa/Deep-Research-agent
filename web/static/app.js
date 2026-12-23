@@ -39,7 +39,6 @@ const els = {
   go: $("#go"),
   newRun: $("#new-run"),
   examples: $("#examples"),
-  fineprint: $("#fineprint"),
   runQuestion: $("#run-question"),
   statTime: $("#stat-time"),
   statCalls: $("#stat-calls"),
@@ -80,12 +79,6 @@ async function boot() {
     const model = shortModel(config.model);
     els.modelPill.textContent = `${config.provider || "model"} · ${model}`;
     els.modelPill.title = `research: ${config.model}\njudge: ${config.judge_model}`;
-    if (config.max_seconds) {
-      const minutes = Math.round(config.max_seconds / 60);
-      els.fineprint.textContent =
-        "One run takes 1–3 minutes on a free-tier model. The trace is live; " +
-        `a run is hard-stopped at ${minutes} minute${minutes === 1 ? "" : "s"}.`;
-    }
   } catch {
     els.modelPill.textContent = "offline";
   }
