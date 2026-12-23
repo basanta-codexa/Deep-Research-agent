@@ -129,8 +129,51 @@ async function boot() {
 }
 
 /* ------------------------------------------------------------------ */
-/* run                                                                 */
+/* auth + run                                                          */
 /* ------------------------------------------------------------------ */
+const TOKEN_KEY = "research-agent-token";
+
+function readToken() {
+  try {
+    return window.sessionStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function storeToken(token) {
+  try {
+    if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
+    else window.sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Storage may be unavailable; the token still works for this request.
+  }
+}
+
+async function postResearch(question, signal) {
+  const send = (token) => {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return fetch("/api/research", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ question }),
+      signal,
+    });
+  };
+
+  let response = await send(readToken());
+  if (response.status !== 401) return response;
+
+  const entered = window.prompt("Enter the access token for this research server:");
+  const token = entered ? entered.trim() : "";
+  if (!token) return response;
+  storeToken(token);
+  response = await send(token);
+  if (response.status === 401) storeToken("");
+  return response;
+}
+
 async function startRun(question) {
   reset();
   state.running = true;
@@ -150,12 +193,7 @@ async function startRun(question) {
   }, 100);
 
   try {
-    const response = await fetch("/api/research", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
-      signal: state.controller.signal,
-    });
+    const response = await postResearch(question, state.controller.signal);
 
     if (!response.ok) {
       const detail = await response.json().catch(() => null);

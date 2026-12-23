@@ -97,6 +97,12 @@ Settings come from environment variables with the `RA_` prefix, or from a local
 | `RA_CACHE_TTL` | `86400` | Seconds a cached page or search stays fresh |
 | `RA_TIMEOUT` | `20` | Per-request network timeout |
 | `RA_WEB_TIMEOUT` | `360` | Wall-clock budget for one web run |
+| `RA_WEB_TOKEN` | none (required) | Bearer token for `POST /api/research`; unset disables runs |
+| `RA_WEB_RATE_LIMIT` | `5` | Requests allowed per client within one rate-limit window |
+| `RA_WEB_RATE_WINDOW_S` | `60` | Length of the per-client sliding rate-limit window in seconds |
+| `RA_WEB_MAX_CONCURRENCY` | `2` | Maximum simultaneous research runs |
+| `RA_WEB_MAX_TOKENS` | `200000` | Per-run token cap, checked after every model call |
+| `RA_WEB_MAX_COST_USD` | `1.0` | Per-run cost cap; unpriced models fail closed when set |
 | `RA_PRICE_INPUT` | none | USD per million prompt tokens; overrides the price table |
 | `RA_PRICE_OUTPUT` | none | USD per million completion tokens; must accompany the input price |
 
@@ -115,6 +121,26 @@ dependencies.
 A run is stopped at `RA_WEB_TIMEOUT` seconds. The timeout cancels the runner and
 returns the partial trace, so a slow provider produces a diagnosable error
 instead of a hung page.
+
+### Web security
+
+`POST /api/research` requires `Authorization: Bearer <RA_WEB_TOKEN>`. If
+`RA_WEB_TOKEN` is unset it fails closed with `503`; a missing or wrong token
+returns `401`. The browser UI asks for the token on first use and keeps it in
+session storage.
+
+The server also enforces a per-client sliding-window rate limit
+(`RA_WEB_RATE_LIMIT` per `RA_WEB_RATE_WINDOW_S`), a global concurrency cap
+(`RA_WEB_MAX_CONCURRENCY`), and per-run token and cost ceilings
+(`RA_WEB_MAX_TOKENS`, `RA_WEB_MAX_COST_USD`). Rate-limited or over-capacity
+requests return `429` with `Retry-After`. Because a cost cap cannot be verified
+for an unpriced model, those runs fail closed; set `RA_PRICE_INPUT` and
+`RA_PRICE_OUTPUT` (or add a table entry) for providers not covered by
+`research_agent/pricing.py`.
+
+Outbound page fetches resolve DNS once, reject non-public addresses on every
+redirect hop, and connect to the pinned IP address with the original `Host`
+header and TLS SNI, closing the DNS-rebinding gap.
 
 ## Evaluation
 
