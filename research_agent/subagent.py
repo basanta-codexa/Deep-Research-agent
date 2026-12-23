@@ -62,13 +62,18 @@ def parse_source_output(output: str) -> tuple[str, str, str] | None:
 READER_PROMPT = """You are a reader. You gather evidence for ONE sub-question.
 
 Tool: read_source(query, focus, max_chars) searches the web and returns the text \
-of the best page that actually loads, plus its URL.
+of one source that actually loads, plus its URL and source tier.
 
 Rules:
-- Call read_source ONCE. Call it a second time only if the first page does not
-  address the sub-question at all.
-- Then reply in plain text, at most 120 words: what the source says about the
-  sub-question, plus the exact URL you read.
+- Call read_source 2-3 times BEFORE answering, using a different query or focus
+  for each call. Aim for at least two independent sources when they exist.
+- Prefer primary/official documentation, standards, or vendor docs. If a result
+  is an aggregator or an unknown blog, run another query aimed at the official
+  docs or a more specific phrasing.
+- Do not stop after one source unless repeated searches fail or only one source
+  addresses the sub-question.
+- Then reply in plain text, at most 150 words: what the sources say about the
+  sub-question, any disagreement between them, plus the exact URLs you read.
 - Do not write JSON. Do not write code fences. A separate step formats your notes.
 - Never state a fact that is not in the text you read."""
 
@@ -88,9 +93,14 @@ Rules:
   narrower claim. A claim that needs an unstated assumption is a worse finding.
 - `quote` must be copied character-for-character from the SOURCES text.
 - `url` must be one of the URLs listed in SOURCES.
-- Maximum 3 findings. Fewer, better-grounded findings beat many. Prefer a
+- Extract findings from ALL relevant sources, not only the first page. When
+  sources overlap, prefer the primary/authoritative source; when they disagree,
+  include findings from both sides and mention the disagreement in `gaps`.
+- Maximum 4 findings. Fewer, better-grounded findings beat many. Prefer a
   directly supported narrower claim over a broad claim that is only partly
   supported.
+- Set `confidence` to "low" when the source is a low-authority blog/aggregator,
+  the quote is indirect, or only one source supports the claim.
 - If the sources do not answer the sub-question, return an empty findings list and
   explain in `gaps`. Never invent a source, a number, or a quote."""
 
@@ -172,10 +182,10 @@ class SubAgent:
         client: LLMClient,
         tools: Sequence[Tool],
         *,
-        max_steps: int = 3,
+        max_steps: int = 5,
         max_tokens: int = 700,
-        text_budget: int = 2600,
-        extract_budget: int = 1000,
+        text_budget: int = 2800,
+        extract_budget: int = 1200,
         temperature: float = 0.2,
     ) -> None:
         self.client = client
@@ -271,7 +281,7 @@ class SubAgent:
     async def _extract(
         self, sub_question: SubQuestion, blobs: Sequence[str]
     ) -> tuple[SubAgentOutput | None, Usage, str | None]:
-        joined = "\n\n".join(blobs)[:7000]
+        joined = "\n\n".join(blobs)[:10000]
         messages = [
             Message.system(EXTRACT_PROMPT),
             Message.user(
@@ -314,9 +324,9 @@ class ResearchOrchestrator:
         tools: Sequence[Tool],
         *,
         concurrency: int = 2,
-        max_steps: int = 3,
+        max_steps: int = 5,
         max_tokens: int = 700,
-        text_budget: int = 2600,
+        text_budget: int = 2800,
     ) -> None:
         self.client = client
         self.tools = tools

@@ -22,6 +22,7 @@ from typing import Annotated
 
 from pydantic import Field
 
+from ..authority import rank_search_results, source_tier
 from ..config import Settings
 from ..retrieval.cache import Cache, CacheBackend
 from ..retrieval.fetch import FetchError, fetch
@@ -136,9 +137,10 @@ def _build_tools(
     ) -> str:
         """Search, then read the best page that actually loads.
 
-        Tries up to four results in order and skips ones that error (403, 404,
-        PDFs), so you always get text or a clear failure. This is the cheapest
-        way to get quotable evidence.
+        Prefers primary documentation/community results over tutorial
+        aggregators when several hits are available, tries up to five results,
+        and skips ones that error (403, 404, PDFs), so you always get text or a
+        clear failure. This is the cheapest way to get quotable evidence.
 
         Args:
             query: Specific search words, 3-8 of them.
@@ -147,7 +149,7 @@ def _build_tools(
             max_chars: Roughly how much text to return (600-8000).
         """
         try:
-            results = await backend.search(query, 4)
+            results = await backend.search(query, 5)
         except SearchError as exc:
             return f"ERROR: {exc}"
         if not results:
@@ -155,7 +157,7 @@ def _build_tools(
 
         failures: list[str] = []
         budget = max(300, min(int(max_chars), 8000))  # clamp, never reject
-        for result in results:
+        for result in rank_search_results(results):
             try:
                 document = await fetch(
                     result.url, cache=cache, timeout=settings.request_timeout
@@ -170,6 +172,7 @@ def _build_tools(
             return (
                 f"URL: {document.final_url}\n"
                 f"TITLE: {document.title or result.title}\n"
+                f"SOURCE_TIER: {source_tier(document.final_url)}\n"
                 f"PAGE_CHARS: {len(document.text)} (showing {len(window)})\n"
                 f"---\n{window}"
             )

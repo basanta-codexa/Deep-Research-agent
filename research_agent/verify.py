@@ -33,10 +33,16 @@ import json
 import re
 from dataclasses import dataclass, field
 from typing import Literal, Sequence
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
+from .authority import (
+    AGGREGATOR_PATTERNS,
+    COMMUNITY_DOMAINS,
+    PRIMARY_DOMAINS,
+    source_tier,
+    trust_rank,
+)
 from .evidence import Evidence, EvidenceStore
 from .llm import LLMClient, Message, Usage
 from .structured import complete_json
@@ -81,47 +87,19 @@ Return JSON only:
 
 Return an empty list only if no pair negates another. Do not invent conflicts."""
 
-PRIMARY_DOMAINS = (
-    "docs.python.org",
-    "peps.python.org",
-    "developer.mozilla.org",
-    "learn.microsoft.com",
-    "docs.oracle.com",
-    "kubernetes.io",
-    "postgresql.org",
-    "rfc-editor.org",
-)
-COMMUNITY_DOMAINS = (
-    "stackoverflow.com",
-    "stackexchange.com",
-    "github.com",
-    "discuss.python.org",
-)
-AGGREGATOR_PATTERNS = (
-    "runebook.dev",
-    "tutorialspoint",
-    "geeksforgeeks",
-    "w3schools",
-    "baeldung",
-    "medium.com",
-    "dev.to",
-    "realpython",
-    "superfastpython",
-    "pythontutorial",
-    "tutorial",
-)
-
-
-def source_tier(url: str) -> str:
-    """Deterministic trust tier. No model, no prompt, no argument."""
-    host = urlsplit(url).netloc.lower().removeprefix("www.")
-    if any(host == domain or host.endswith("." + domain) for domain in PRIMARY_DOMAINS):
-        return "primary"
-    if any(host == domain or host.endswith("." + domain) for domain in COMMUNITY_DOMAINS):
-        return "community"
-    if any(pattern in host for pattern in AGGREGATOR_PATTERNS):
-        return "aggregator"
-    return "unknown"
+__all__ = [
+    "AGGREGATOR_PATTERNS",
+    "COMMUNITY_DOMAINS",
+    "PRIMARY_DOMAINS",
+    "source_tier",
+    "trust_rank",
+    "ClaimVerifier",
+    "Contradiction",
+    "SupportJudgement",
+    "VerificationReport",
+    "apply_verification",
+    "verify_store",
+]
 
 
 class SupportJudgement(BaseModel):

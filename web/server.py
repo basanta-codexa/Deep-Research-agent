@@ -66,7 +66,7 @@ def build_pipeline(
     settings: Settings,
     *,
     concurrency: int = 2,
-    max_steps: int = 3,
+    max_steps: int = 5,
     max_tokens: int | None = None,
     max_cost_usd: float | None = None,
 ) -> ResearchPipeline:

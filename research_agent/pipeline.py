@@ -35,7 +35,7 @@ from .writer import Report, ReportWriter, WriterError
 @dataclass(slots=True)
 class PipelineConfig:
     concurrency: int = 2
-    max_steps: int = 3
+    max_steps: int = 5
     plan_max_tokens: int = 1200
     writer_max_tokens: int = 1800
     judge_concurrency: int = 4
