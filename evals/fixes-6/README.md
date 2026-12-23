@@ -65,7 +65,7 @@ $env:RA_PROVIDER='openrouter'
   --id pytest-fixture-scope `
   --out evals/runs/fixes-6 --concurrency 2 --timeout 600 --verbose
 .\venv\Scripts\python.exe -m evals.rejudge evals/runs/fixes-6 `
-  --judge-model openai/gpt-oss-120b
+  --judge-model openai/gpt-oss-120b --mode all
 ```
 
 The raw run lives in the gitignored `evals/runs/fixes-6/` during development.

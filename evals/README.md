@@ -75,6 +75,7 @@ re-reading six error strings:
 | `empty_draft` | the writer returned no markdown |
 | `no_citations` | a draft was produced but cited nothing |
 | `uncited_prose` | the writer left a paragraph uncited |
+| `quality_gate` | the publication gate rejected an under-evidenced report |
 | `writer_contract` | the draft broke a format rule (title, sections, tables) |
 | `stage_error` | a named pipeline stage failed |
 | `pipeline_error` | the pipeline failed before a stage recorded details |
@@ -99,7 +100,9 @@ python -m evals.run --id perf-benchmark-clock     # re-run one known failure
 python -m evals.run --resume --out evals/runs/sample10   # keep finished rows
 python -m evals.run --resume --keep-failures --out evals/runs/sample10
 python -m evals.recompute evals/runs/sample10     # re-derive an old run's summary
+python -m evals.rejudge evals/runs/sample10 --judge-model openai/gpt-oss-120b --dry-run
 python -m evals.rejudge evals/runs/sample10 --judge-model openai/gpt-oss-120b
+python -m evals.rejudge evals/runs/sample10 --judge-model openai/gpt-oss-120b --mode all
 python -m evals.compare base/summary.json cand/summary.json
 ```
 
@@ -122,12 +125,33 @@ function of data you already have — and fields the old run never measured stay
 `n/a` instead of becoming a misleading 0.
 
 `evals.rejudge` is the honesty check the default run cannot provide. It loads
-the saved `evidence.json`, sends every verified claim/quote pair to a different
-model, and writes a new summary under `<run>/rejudge/`. It never overwrites the
+saved evidence, sends selected verified claim/quote pairs to a different model,
+and writes a new summary under `<run>/rejudge/`. It never overwrites the
 original run, never regenerates a report, and keeps the re-judge's own token
 usage separate from generation cost. It replays support only, not the conflict
 scan. If the re-judge model is the same as the generation model it warns: that
 is still a self-judgement.
+
+The default is quota-conscious targeted mode, not exhaustive replay:
+
+- `conflict` claims named in `conflicts.json` are selected first. Older runs
+  without conflict ids fall back to every verified claim in any record whose
+  persisted `contradictions` count is above zero (`conflict_record`).
+- `low_confidence` claims are selected next.
+- A deterministic sample of `--sample-reports` completed reports (default 3,
+  `--seed 7`) selects all claims in those reports so full-report precision is
+  still measured.
+- `--max-claims N` caps the total, keeping higher-priority claims; `0` means
+  unlimited.
+- `--mode all` restores exhaustive replay. `--dry-run` prints per-report
+  selection counts and reasons without loading a model client.
+
+Unselected claims keep their persisted generation-time verdicts. Selection
+metadata in `summary.json`, `rejudge.json`, and the markdown records
+`claims_selected`, `claims_total`, coverage, reason counts, and `partial: true`
+whenever less than all verified claims were re-judged. Partial coverage means
+the aggregate support rate mixes independent and original verdicts, and the
+markdown says so explicitly.
 
 ## Provenance
 
@@ -211,13 +235,14 @@ evals/runs/<run>/
     record.json         # RunRecord: status, support counts, cited ids, tokens
     report.md
     evidence.json       # every claim, quote, span, verdict, trust tier
+    conflicts.json      # optional: flagged claim-id pairs and explanations
     plan.json
     trace.json          # span tree: stages, sub-agents, LLM calls, tools
     trace.html          # self-contained waterfall; open it in a browser
   rejudge/              # optional: independent re-judge output
-    summary.json
-    summary.md
-    rejudge.json        # per-question verdicts and reasons
+    summary.json        # includes rejudge_selection coverage and mode
+    summary.md          # discloses partial coverage and mixed verdicts
+    rejudge.json        # per-question verdicts, reasons, and selection metadata
 ```
 
 `record.json` is written as soon as a question finishes, before `summary.json`.
@@ -255,7 +280,9 @@ day that report shipped.
 - **Self-judging.** The pipeline's support verdicts come from the cheap judge
   model, and a normal run reports those same verdicts. Use `evals.rejudge` with
   a different model before treating the support rate as independent; the
-  re-judge is only as independent as the second model.
+  re-judge is only as independent as the second model. Targeted mode is cheaper
+  but partial: unselected claims keep the original verdicts, so use `--mode all`
+  when you need a fully independent number.
 - **Small n.** 30 questions is enough to see a 10-point regression, not enough
   for a 2-point one. The bootstrap intervals make this visible; do not treat
   overlapping intervals as proof that two runs are equivalent.

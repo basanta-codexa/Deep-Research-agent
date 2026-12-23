@@ -42,6 +42,7 @@ from research_agent.llm import LLMResponse, Message, Usage
 from research_agent.pipeline import PipelineResult
 from research_agent.retrieval.cache import Cache, NullCache
 from research_agent.tracing import Tracer
+from research_agent.verify import Contradiction, VerificationReport
 
 # --------------------------------------------------------------------------- #
 # dataset
@@ -410,6 +411,35 @@ def test_write_item_writes_the_trace(tmp_path):
     folder = tmp_path / item.id
     assert (folder / "trace.json").exists()
     assert (folder / "trace.html").exists()
+
+
+def test_write_item_persists_conflict_ids_for_targeted_rejudge(tmp_path):
+    result = PipelineResult(question="q")
+    result.verification = VerificationReport(
+        contradictions=[
+            Contradiction(ids=["ev_11111111", "ev_22222222"], why="They disagree.")
+        ]
+    )
+    item = make_item()
+
+    write_item(tmp_path, item, result)
+
+    conflicts = json.loads(
+        (tmp_path / item.id / "conflicts.json").read_text(encoding="utf-8")
+    )
+    assert conflicts == [
+        {"ids": ["ev_11111111", "ev_22222222"], "why": "They disagree."}
+    ]
+
+
+def test_write_item_does_not_write_conflicts_without_contradictions(tmp_path):
+    result = PipelineResult(question="q")
+    result.verification = VerificationReport()
+    item = make_item()
+
+    write_item(tmp_path, item, result)
+
+    assert not (tmp_path / item.id / "conflicts.json").exists()
 
 
 def test_write_item_keeps_the_report_even_if_the_run_dies_later(tmp_path):

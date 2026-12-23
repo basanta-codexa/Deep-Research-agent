@@ -219,6 +219,14 @@ def write_item(
         (folder / "report.md").write_text(result.report.markdown, encoding="utf-8")
     if len(result.store):
         result.store.save(folder / "evidence.json")
+    if result.verification is not None and result.verification.contradictions:
+        conflicts = [
+            {"ids": list(conflict.ids), "why": conflict.why}
+            for conflict in result.verification.contradictions
+        ]
+        (folder / "conflicts.json").write_text(
+            json.dumps(conflicts, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
     if result.plan is not None:
         (folder / "plan.json").write_text(
             result.plan.model_dump_json(indent=2), encoding="utf-8"

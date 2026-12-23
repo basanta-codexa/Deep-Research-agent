@@ -113,7 +113,7 @@ $env:RA_MODEL='openai/gpt-oss-20b'
 $env:RA_JUDGE_MODEL='openai/gpt-oss-20b'
 .\venv\Scripts\python.exe -m evals.run --all --out evals/runs/baseline-30 --concurrency 2 --timeout 600 --verbose
 $env:RA_PROVIDER='openrouter'
-.\venv\Scripts\python.exe -m evals.rejudge evals/runs/baseline-30 --judge-model openai/gpt-oss-120b
+.\venv\Scripts\python.exe -m evals.rejudge evals/runs/baseline-30 --judge-model openai/gpt-oss-120b --mode all
 ```
 
 The raw run is also kept in the gitignored `evals/runs/baseline-30/` during

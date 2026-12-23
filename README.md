@@ -15,12 +15,20 @@ paragraph cites stored evidence. Built without an agent framework.
    pages through a search and fetch layer, and extracts findings with a source
    URL, a quote, and character offsets into the cached page.
 3. **Verify.** Each quote is checked against the cached page text. A judge then
-   labels each claim as supported, partial, unsupported, or contradicted.
-4. **Write.** The writer sees evidence records and their IDs, never URLs or raw
-   page text. It must cite an allowed ID after every factual paragraph.
+   labels each claim as supported, partial, unsupported, or contradicted, using
+   the source domain and deterministic authority tier as context. A separate
+   pass flags claims from different sources that cannot both be true.
+4. **Write.** The writer sees evidence IDs, claims, quotes, source titles and
+   tiers, coverage notes, and flagged conflicts, but never URLs or raw page
+   text. It must cite an allowed ID after every factual paragraph, and
+   generalized, comparative, controversial, or causal claims need two
+   independent source domains or an explicit single-source hedge.
 5. **Check.** The draft is rejected if it contains an unknown citation, an
-   uncited paragraph, or a raw URL. A failed draft gets one repair attempt; if it
-   still fails, the report is marked not-ok and is not published.
+   uncited paragraph, a raw URL, or an unsupported multi-source claim. A failed
+   draft gets one repair attempt; if it still fails, the report is marked
+   not-ok. A publication quality gate then blocks reports with too few sources,
+   claims, or covered sub-questions; soft findings still publish but are labelled
+   as limited evidence.
 
 The writer cannot invent a citation. Every ID it emits resolves to a record
 whose quote was found in the fetched page, and in a full pipeline run only
@@ -29,7 +37,9 @@ Citation IDs are rendered as links to the exact character range in the stored
 source.
 
 Retrieval uses DuckDuckGo search, `httpx` fetches, `trafilatura` extraction, a
-SQLite cache, and an SSRF guard that rejects non-public addresses.
+SQLite cache, an SSRF guard that rejects non-public addresses, and deterministic
+source-authority tiers (`primary`, `community`, `unknown`, `aggregator`) that
+rank search results and writer evidence.
 
 ## Status
 
@@ -37,7 +47,7 @@ SQLite cache, and an SSRF guard that rejects non-public addresses.
 | --- | --- |
 | Pipeline | Plan, parallel research, evidence verification, writing, and checks are implemented. |
 | Web interface | FastAPI and server-sent events; plain HTML, CSS, and JavaScript. |
-| Evaluation | A 30-question baseline and a six-question repair run are published with independent re-judging. |
+| Evaluation | A 30-question baseline and a six-question repair run are published with independent re-judging; targeted/sampled re-judging conserves quota. |
 | Ablations | Runner flags and paired analysis are implemented; the runs are pending provider credit, so no ablation results are claimed. |
 | CI | Ruff and pytest on Python 3.11 and 3.12. |
 
@@ -115,8 +125,9 @@ Settings come from environment variables with the `RA_` prefix, or from a local
 The page streams the plan's sub-questions, each sub-agent's tool calls and
 sources, evidence and verdict counts, and the writing stage. Clicking a citation
 opens the source text and highlights the stored quote at its exact offsets.
-The interface is served directly from `web/` with no build step and no CDN
-dependencies.
+Completed reports surface a limited-evidence quality banner and a "Sources
+disagree" panel when verification found conflicting claims. The interface is
+served directly from `web/` with no build step and no CDN dependencies.
 
 A run is stopped at `RA_WEB_TIMEOUT` seconds. The timeout cancels the runner and
 returns the partial trace, so a slow provider produces a diagnosable error
@@ -210,8 +221,15 @@ $env:RA_MODEL='openai/gpt-oss-20b'
 $env:RA_JUDGE_MODEL='openai/gpt-oss-20b'
 python -m evals.run --preflight
 python -m evals.run --all --out evals/runs/baseline-30 --concurrency 2 --timeout 600 --verbose
-python -m evals.rejudge evals/runs/baseline-30 --judge-model openai/gpt-oss-120b
+python -m evals.rejudge evals/runs/baseline-30 --judge-model openai/gpt-oss-120b --mode all
 ```
+
+`evals.rejudge` defaults to `--mode targeted`: it re-judges low-confidence
+claims, claims named in `conflicts.json`, and a deterministic sample of three
+completed reports (`--sample-reports`, `--seed`, optional `--max-claims`). Claims
+left unselected keep their generation-time verdicts, and the output marks the
+coverage as partial. Pass `--mode all` to reproduce the exhaustive replay used
+for the published baseline. `--dry-run` prints the selection without an API key.
 
 Each question writes `record.json` as soon as it finishes. `--resume` keeps
 completed rows and retries failures or missing questions; a changed question
@@ -265,14 +283,16 @@ python -m ruff check .
 python -m pytest
 ```
 
-The suite has 205 tests and runs without an API key or network access. Model
+The suite has 281 tests and runs without an API key or network access. Model
 calls are replaced by scripted fake clients. CI runs the same lint and test
 commands on Python 3.11 and 3.12 for every push and pull request.
 
 ## Limitations
 
 - Support labels come from an LLM judge. The independent re-judge reduces
-  self-judging bias but does not eliminate judge error.
+  self-judging bias but does not eliminate judge error. Targeted re-judging
+  leaves unselected claims at their generation-time verdicts, so its aggregate
+  support rate mixes judges and is disclosed as partial coverage.
 - The baseline contains 30 questions. Confidence intervals are correspondingly
   wide, and the set can detect large regressions more reliably than small ones.
 - The frozen baseline predates several writer and tool fixes. Post-fix
