@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import socket
 import time
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 import trafilatura
@@ -32,7 +33,7 @@ from .cache import CacheBackend
 MAX_BYTES = 2_000_000
 MAX_REDIRECTS = 5
 ALLOWED_SCHEMES = {"http", "https"}
-ALLOWED_PORTS = {None, 80, 443}
+SCHEME_DEFAULT_PORTS = {"http": 80, "https": 443}
 ALLOWED_CONTENT_TYPES = (
     "text/html",
     "application/xhtml+xml",
@@ -61,21 +62,68 @@ class Document:
 
 
 # --------------------------------------------------------------------------- #
-# SSRF guard
+# SSRF guard + DNS pinning
 # --------------------------------------------------------------------------- #
-async def assert_public_url(url: str) -> None:
-    """Reject anything that is not a public http(s) endpoint."""
-    parts = urlsplit(url)
-    if parts.scheme not in ALLOWED_SCHEMES:
+@dataclass(frozen=True, slots=True)
+class PinnedTarget:
+    """A URL validated once and rewritten to the exact IP we will connect to.
+
+    Resolving and then handing the hostname to an HTTP client is a TOCTOU race:
+    the second lookup can return 127.0.0.1 (DNS rebinding). We resolve here,
+    reject any non-public answer, and connect to the validated address while
+    keeping the original hostname in Host and TLS SNI.
+    """
+
+    logical_url: str
+    connect_url: str
+    host_header: str
+    sni_hostname: str | None
+
+
+def _split_public_url(url: str) -> tuple[str, str, int | None, Any]:
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise FetchError(f"invalid URL {url!r}: {exc}") from exc
+    scheme = parts.scheme.lower()
+    if scheme not in ALLOWED_SCHEMES:
         raise FetchError(
             f"only http/https URLs can be fetched, got {parts.scheme or 'no scheme'!r}"
         )
+    if parts.username is not None or parts.password is not None:
+        raise FetchError("URLs with credentials are not allowed")
     if not parts.hostname:
         raise FetchError("URL has no host")
-    if parts.port not in ALLOWED_PORTS:
-        raise FetchError(f"port {parts.port} is not allowed (only 80 and 443)")
+    if any(ch.isspace() or ord(ch) < 32 for ch in parts.hostname):
+        raise FetchError("URL host contains control characters")
+    allowed_port = SCHEME_DEFAULT_PORTS[scheme]
+    if port is not None and port != allowed_port:
+        raise FetchError(f"port {port} is not allowed for {scheme} (only {allowed_port})")
+    return scheme, parts.hostname, port, parts
 
-    host = parts.hostname
+
+async def _resolve_host(host: str, port: int) -> list[str]:
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise FetchError(f"could not resolve {host}: {exc}") from exc
+    addresses: list[str] = []
+    seen: set[str] = set()
+    for info in infos:
+        address = str(info[4][0]).split("%")[0]
+        if address not in seen:
+            seen.add(address)
+            addresses.append(address)
+    if not addresses:
+        raise FetchError(f"could not resolve {host}: no addresses returned")
+    return addresses
+
+
+async def pin_public_url(url: str) -> PinnedTarget:
+    """Validate a public http(s) URL and pin it to one resolved address."""
+    scheme, host, port, parts = _split_public_url(url)
     try:
         literal = ipaddress.ip_address(host)
     except ValueError:
@@ -86,20 +134,41 @@ async def assert_public_url(url: str) -> None:
             raise FetchError(
                 f"{host} is a non-public address ({literal}); refusing to fetch it"
             )
-        return
+        address = str(literal)
+        host_ascii = host
+    else:
+        host_ascii = host.encode("idna").decode("ascii")
+        addresses = await _resolve_host(host_ascii, port or SCHEME_DEFAULT_PORTS[scheme])
+        blocked = [a for a in addresses if not ipaddress.ip_address(a).is_global]
+        if blocked:
+            raise FetchError(
+                f"{host} resolves to non-public address(es) {sorted(blocked)}; refusing to fetch"
+            )
+        address = addresses[0]
 
-    loop = asyncio.get_running_loop()
-    try:
-        infos = await loop.getaddrinfo(host, None)
-    except OSError as exc:
-        raise FetchError(f"could not resolve {host}: {exc}") from exc
+    pinned_ip = ipaddress.ip_address(address)
+    connect_host = f"[{address}]" if pinned_ip.version == 6 else address
+    connect_netloc = (
+        f"{connect_host}:{port}" if port is not None else connect_host
+    )
+    path = parts.path or "/"
+    connect_url = urlunsplit((scheme, connect_netloc, path, parts.query, ""))
+    header_host = f"[{host_ascii}]" if ":" in host_ascii else host_ascii
+    if port is not None and port != SCHEME_DEFAULT_PORTS[scheme]:
+        header_host = f"{header_host}:{port}"
+    logical_url = urlunsplit((scheme, parts.netloc, path, parts.query, ""))
 
-    addresses = {str(info[4][0]).split("%")[0] for info in infos}
-    blocked = [a for a in addresses if not ipaddress.ip_address(a).is_global]
-    if blocked:
-        raise FetchError(
-            f"{host} resolves to non-public address(es) {sorted(blocked)}; refusing to fetch"
-        )
+    return PinnedTarget(
+        logical_url=logical_url,
+        connect_url=connect_url,
+        host_header=header_host,
+        sni_hostname=host_ascii if scheme == "https" else None,
+    )
+
+
+async def assert_public_url(url: str) -> None:
+    """Reject anything that is not a public http(s) endpoint."""
+    await pin_public_url(url)
 
 
 def _normalize(url: str) -> str:
@@ -209,16 +278,30 @@ async def _download(url: str, timeout: float) -> Document:
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1",
     }
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(timeout), headers=headers
-    ) as client:
-        current = url
-        for _ in range(MAX_REDIRECTS + 1):
-            # Checked on EVERY hop: a public URL can redirect to 127.0.0.1.
-            await assert_public_url(current)
-
+    current = url
+    for _ in range(MAX_REDIRECTS + 1):
+        # Resolved and checked on EVERY hop: a public URL can redirect to
+        # 127.0.0.1. Each hop gets a fresh client so connections are never
+        # reused across hosts, and trust_env=False so an environment proxy
+        # cannot re-resolve the hostname for us.
+        target = await pin_public_url(current)
+        extensions = (
+            {"sni_hostname": target.sni_hostname}
+            if target.sni_hostname is not None
+            else None
+        )
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout),
+            headers=headers,
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
             async with client.stream(
-                "GET", current, follow_redirects=False
+                "GET",
+                target.connect_url,
+                headers={"Host": target.host_header},
+                extensions=extensions,
+                follow_redirects=False,
             ) as response:
                 if response.is_redirect:
                     location = response.headers.get("location")
@@ -255,11 +338,11 @@ async def _download(url: str, timeout: float) -> Document:
 
                 raw = b"".join(chunks)
                 encoding = response.charset_encoding or "utf-8"
-                final_url = str(response.url)
+                final_url = target.logical_url
                 status = response.status_code
                 break
-        else:
-            raise FetchError(f"too many redirects (>{MAX_REDIRECTS}) for {url}")
+    else:
+        raise FetchError(f"too many redirects (>{MAX_REDIRECTS}) for {url}")
 
     html = raw.decode(encoding, errors="replace")
     title, text = extract_text(html, final_url, content_type)
