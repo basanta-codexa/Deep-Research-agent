@@ -26,9 +26,11 @@ class FakeClient:
     def __init__(self, replies: list[object]) -> None:
         self.replies = list(replies)
         self.calls = 0
+        self.messages: list[list[Message]] = []
 
     async def chat(self, messages, *, tools=None, temperature=None, max_tokens=None, json_mode=False):
         self.calls += 1
+        self.messages.append(list(messages))
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -75,6 +77,19 @@ def test_judge_retries_when_first_reply_is_not_json():
     assert client.calls == 2
 
 
+def test_judge_sends_source_context_to_the_model():
+    client = FakeClient(['{"verdict": "supported", "reason": "ok"}'])
+    asyncio.run(
+        ClaimVerifier(client).judge(
+            "claim", "quote", source="docs.python.org", trust="primary"
+        )
+    )
+    user = client.messages[0][1].content
+    assert "SOURCE: docs.python.org (primary)" in user
+    assert "CLAIM: claim" in user
+    assert "QUOTE: quote" in user
+
+
 def test_verify_items_records_failures_instead_of_crashing():
     store = make_store()
     items = list(store.items)
@@ -84,6 +99,9 @@ def test_verify_items_records_failures_instead_of_crashing():
     report = asyncio.run(ClaimVerifier(client).verify_items(items, concurrency=1))
     assert len(report.judgements) == 1
     assert len(report.errors) == 1
+    users = [messages[1].content for messages in client.messages]
+    assert any("SOURCE: docs.python.org (primary)" in text for text in users)
+    assert any("SOURCE: runebook.dev (aggregator)" in text for text in users)
 
 
 def test_find_conflicts_drops_groups_with_dangling_ids():

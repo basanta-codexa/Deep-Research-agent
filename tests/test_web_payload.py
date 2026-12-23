@@ -3,6 +3,7 @@ from __future__ import annotations
 from research_agent.evidence import EvidenceStore
 from research_agent.pipeline import PipelineResult
 from research_agent.quality import QualityAssessment
+from research_agent.verify import Contradiction, VerificationReport
 from research_agent.writer import Report
 from web.payload import build_payload
 
@@ -106,6 +107,37 @@ def test_verdicts_are_zero_filled():
         "unsupported": 0,
         "contradicted": 0,
     }
+
+
+def test_payload_includes_conflict_details_for_the_ui():
+    result, item = _result()
+    other_url = "https://example.com/conflict"
+    other_quote = "Reference counting frees objects promptly."
+    result.store.register_source(other_url, other_quote)
+    other = result.store.add(
+        claim="CPython relies on reference counting.",
+        quote=other_quote,
+        url=other_url,
+    )
+    assert other is not None
+    other.support = "supported"
+    result.verification = VerificationReport(
+        contradictions=[
+            Contradiction(ids=[item.id, other.id], why="The claims disagree.")
+        ]
+    )
+
+    payload = build_payload(result)
+
+    assert payload["stats"]["contradictions"] == 1
+    conflict = payload["conflicts"][0]
+    assert conflict["ids"] == [item.id, other.id]
+    assert conflict["why"] == "The claims disagree."
+    assert conflict["sides"][0]["claim"] == CLAIM
+    assert conflict["sides"][0]["domain"] == "docs.python.org"
+    assert conflict["sides"][0]["number"] == 1
+    assert conflict["sides"][1]["claim"] == "CPython relies on reference counting."
+    assert conflict["sides"][1]["domain"] == "example.com"
 
 
 def test_payload_surfaces_quality_status_for_the_ui():

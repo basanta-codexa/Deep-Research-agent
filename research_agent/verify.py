@@ -33,6 +33,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from typing import Literal, Sequence
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -53,8 +54,9 @@ _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 
 JUDGE_PROMPT = """You check whether one quoted sentence supports one claimed statement.
 
-You receive CLAIM and QUOTE. The quote is a real sentence from a real page; your
-job is not to fact-check the world, only to decide what the quote itself says.
+You receive CLAIM, QUOTE, and SOURCE (domain and deterministic trust tier). The
+quote is a real sentence from a real page; your job is not to fact-check the
+world, only to decide what the quote itself says.
 
 Verdicts:
 - "supported": read literally, the quote states what the claim states.
@@ -66,6 +68,12 @@ Be strict about words the quote does not contain. If the claim says "always",
 "never", "cancels", "guarantees" or names a specific version and the quote does
 not, that is "partial" at best. A true quote supporting a different point is
 "unsupported" for this claim.
+
+Source awareness: SOURCE is context, never evidence that overrides the quote.
+For an "aggregator" or "unknown" source, apply the strictest reading: only
+"supported" when the quote literally and completely states the claim; hedge
+anything indirect as "partial" or "unsupported". For a "primary" or
+"community" source, still reject claims the quote does not actually state.
 
 Return JSON only:
 {"verdict": "supported|partial|unsupported|contradicted", "reason": "one sentence"}"""
@@ -150,10 +158,20 @@ class ClaimVerifier:
         self.concurrency = max(1, concurrency)
         self.max_tokens = max_tokens
 
-    async def judge(self, claim: str, quote: str) -> tuple[SupportJudgement, Usage]:
+    async def judge(
+        self,
+        claim: str,
+        quote: str,
+        *,
+        source: str = "",
+        trust: str = "unknown",
+    ) -> tuple[SupportJudgement, Usage]:
+        user = f"CLAIM: {claim}\n\nQUOTE: {quote}"
+        if source:
+            user += f"\n\nSOURCE: {source} ({trust})"
         messages = [
             Message.system(JUDGE_PROMPT),
-            Message.user(f"CLAIM: {claim}\n\nQUOTE: {quote}"),
+            Message.user(user),
         ]
 
         def parse(text: str) -> SupportJudgement:
@@ -171,9 +189,15 @@ class ClaimVerifier:
         semaphore = asyncio.Semaphore(concurrency or self.concurrency)
 
         async def one(item: Evidence) -> None:
+            host = urlsplit(item.url).netloc.lower().removeprefix("www.")
             async with semaphore:
                 try:
-                    judgement, usage = await self.judge(item.claim, item.quote)
+                    judgement, usage = await self.judge(
+                        item.claim,
+                        item.quote,
+                        source=host or item.url,
+                        trust=source_tier(item.url),
+                    )
                 except Exception as exc:  # never lose the batch to one bad call
                     report.errors[item.id] = f"{type(exc).__name__}: {exc}"
                     return

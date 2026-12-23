@@ -586,6 +586,28 @@ function reportSummary(data) {
       `</div>`;
   }
 
+  const conflicts = Array.isArray(data.conflicts) ? data.conflicts : [];
+  if (conflicts.length) {
+    const rows = conflicts
+      .map((conflict) => {
+        const sides = Array.isArray(conflict.sides) ? conflict.sides : [];
+        const text = sides
+          .map((side) => {
+            const mark = side.number ? `[${side.number}] ` : "";
+            const label = side.claim || side.id || "";
+            const domain = side.domain ? ` (${side.domain})` : "";
+            return `${mark}${label}${domain}`;
+          })
+          .join(" vs ");
+        const why = conflict.why ? ` — ${conflict.why}` : "";
+        return `<li>${escapeHtml(text + why)}</li>`;
+      })
+      .join("");
+    banner +=
+      `<div class="conflict-banner"><strong>Sources disagree</strong>` +
+      `<ul>${rows}</ul></div>`;
+  }
+
   return `<div class="report-hero"><span class="ready">report ready</span>${chips}</div>${banner}`;
 }
 

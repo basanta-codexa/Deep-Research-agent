@@ -5,6 +5,7 @@ import asyncio
 from research_agent.evidence import EvidenceStore
 from research_agent.llm import LLMResponse, Message, Usage
 from research_agent.planning import Plan, SubQuestion
+from research_agent.verify import Contradiction
 from research_agent.writer import (
     ReportWriter,
     _collapse_brackets,
@@ -161,6 +162,84 @@ def test_collapse_brackets_merges_adjacent_citations():
     assert _collapse_brackets("[1][2]") == "[1, 2]"
     assert _collapse_brackets("[1, 2][3]") == "[1, 2, 3]"
     assert _collapse_brackets("[1] text [2]") == "[1] text [2]"
+
+
+def varied_draft(summary: str) -> str:
+    return f"""# A cited topic
+
+## Summary
+{summary}
+
+## Background
+The documented function returns a list in version 3.12 [ev_11111111].
+
+## Details
+The documented option accepts a timeout argument in version 3.12 [ev_22222222].
+
+## Limitations
+- Only two sources were read.
+"""
+
+
+SOURCES = {
+    "ev_11111111": "https://docs.python.org/3/library/time.html",
+    "ev_22222222": "https://stackoverflow.com/questions/1",
+    "ev_33333333": "https://peps.python.org/pep-0008/",
+}
+
+
+def test_ordinary_factual_sentence_needs_only_one_source():
+    draft = varied_draft(
+        "The documented function returns a list in version 3.12 [ev_11111111]."
+    )
+    assert check_draft(draft, ALLOWED, source_by_id=SOURCES) == []
+
+
+def test_important_claims_require_two_independent_source_domains():
+    for summary in (
+        "The function always returns a list [ev_11111111].",
+        "This option is faster than the alternative [ev_11111111].",
+        "The feature is controversial among developers [ev_11111111].",
+        "Caching leads to faster responses [ev_22222222].",
+    ):
+        problems = check_draft(
+            varied_draft(summary), ALLOWED, source_by_id=SOURCES
+        )
+        assert "multi_source_required" in codes(problems), summary
+
+
+def test_two_citations_from_the_same_domain_are_not_independent():
+    draft = varied_draft(
+        "Caching leads to faster responses [ev_11111111][ev_22222222]."
+    )
+    same_domain = {
+        **SOURCES,
+        "ev_22222222": "https://docs.python.org/3/library/asyncio.html",
+    }
+    # A third domain in the allowed set makes multi-source possible in principle.
+    problems = check_draft(
+        draft, ALLOWED | {"ev_33333333"}, source_by_id=same_domain
+    )
+    assert "multi_source_required" in codes(problems)
+
+
+def test_two_ids_from_different_domains_satisfy_important_claim():
+    draft = varied_draft(
+        "Caching leads to faster responses [ev_11111111][ev_22222222]."
+    )
+    assert check_draft(draft, ALLOWED, source_by_id=SOURCES) == []
+
+
+def test_explicit_single_source_hedge_allows_one_source():
+    draft = varied_draft(
+        "According to one source, caching leads to faster responses [ev_11111111]."
+    )
+    assert check_draft(draft, ALLOWED, source_by_id=SOURCES) == []
+
+
+def test_claim_type_multi_source_rule_is_skipped_without_source_map():
+    draft = varied_draft("Caching leads to faster responses [ev_11111111].")
+    assert check_draft(draft, ALLOWED) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -373,6 +452,84 @@ time.perf_counter() is monotonic.
     assert report.repaired is True
     assert client.calls == 2
     assert client.budgets[1] > client.budgets[0]
+
+
+def make_two_domain_store():
+    store = EvidenceStore()
+    doc = "https://docs.python.org/3/library/time.html"
+    so = "https://stackoverflow.com/questions/1"
+    doc_text = "time.time() can move when the system clock is adjusted."
+    so_text = "Adjusting the clock changes what time.time() returns."
+    store.register_source(doc, doc_text, "time docs")
+    store.register_source(so, so_text, "How time.time works")
+    one = store.add("time.time moves with the system clock", doc_text, doc)
+    two = store.add("clock adjustments change time.time", so_text, so)
+    assert one is not None and two is not None
+    for item in (one, two):
+        item.support = "supported"
+    return store, one, two
+
+
+def two_domain_draft(one, two, summary: str | None = None) -> str:
+    summary = summary or f"Caching leads to faster responses [{one.id}]."
+    return f"""# A cited topic
+
+## Summary
+{summary}
+
+## Background
+The documented function returns a list in version 3.12 [{two.id}].
+
+## Details
+The documented option accepts a timeout argument in version 3.12 [{one.id}].
+
+## Limitations
+- Only two sources were read.
+"""
+
+
+def test_writer_repairs_a_single_source_important_claim():
+    store, one, two = make_two_domain_store()
+    bad = two_domain_draft(one, two)
+    good = two_domain_draft(
+        one, two, f"Caching leads to faster responses [{one.id}][{two.id}]."
+    )
+    client = FakeClient([bad, good])
+
+    report = asyncio.run(
+        ReportWriter(client).write(question="Does caching help?", store=store)
+    )
+
+    assert report.ok is True
+    assert report.repaired is True
+    assert client.calls == 2
+    repair_request = client.requests[1][-1].content
+    assert "multi_source_required" in repair_request
+    assert "two different source domains" in repair_request
+
+
+def test_writer_surfaces_conflicts_in_the_user_message():
+    store, one, two = make_two_domain_store()
+    summary = f"The documented function returns a list in version 3.12 [{one.id}]."
+    client = FakeClient([two_domain_draft(one, two, summary)])
+    conflict = Contradiction(ids=[one.id, two.id], why="They disagree.")
+
+    report = asyncio.run(
+        ReportWriter(client).write(
+            question="Does caching help?",
+            store=store,
+            conflicts=[conflict],
+        )
+    )
+
+    assert report.ok is True
+    user = client.requests[0][1].content
+    section = user.split("CONFLICTS FLAGGED BETWEEN SOURCES")[1].split("EVIDENCE")[0]
+    assert one.id in section
+    assert two.id in section
+    assert "They disagree." in section
+    assert "docs.python.org" in section
+    assert "stackoverflow.com" in section
 
 
 def test_brief_never_contains_urls():

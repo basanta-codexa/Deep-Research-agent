@@ -71,6 +71,24 @@ body.locked { overflow: hidden; }
 
 .quality-banner span { color: var(--ink-soft); }
 
+.conflict-banner {
+  margin: 0 0 18px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--bad-soft);
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-size: 13px;
+}
+
+.conflict-banner ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--ink-soft);
+}
+
+.conflict-banner li + li { margin-top: 6px; }
+
 button { font-family: inherit; }
 a { color: inherit; }
 

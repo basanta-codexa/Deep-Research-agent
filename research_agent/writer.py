@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Mapping, Sequence
 from urllib.parse import urlsplit
 
 from .authority import source_tier, trust_rank
@@ -36,6 +36,59 @@ from .structured import strip_fences
 BRACKET_RE = re.compile(r"\[([^\[\]]*)\]")
 ID_RE = re.compile(r"ev_[0-9a-f]{8}")
 URL_RE = re.compile(r"https?://\S+")
+
+# Multi-source corroboration is required only for claim types where a single
+# ordinary page is not enough: broad generalizations, comparisons, disputed
+# points, and causal assertions. Individual factual statements still need one
+# citation, not two.
+_CLAIM_KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "generalized",
+        re.compile(
+            r"\b(always|never|all|every|everyone|everything|none|no one|must|"
+            r"universally|invariably|generally|typically|usually|in general|"
+            r"without exception|as a rule)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "comparative",
+        re.compile(
+            r"\b(better|best|worse|worst|faster|fastest|slower|slowest|safer|"
+            r"safest|more\s+\w+\s+than|less\s+\w+\s+than|fewer\s+\w+\s+than|"
+            r"greater than|higher than|lower than|compared (?:to|with)|"
+            r"in comparison|superior|inferior|outperform\w*|"
+            r"prefer(?:red|able|s)?|rather than)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "controversial",
+        re.compile(
+            r"\b(controversial|controversy|debated?|disputed?|contentious|"
+            r"conflicting|conflicts?|contradicts?|contradictory|opposing|"
+            r"no consensus|disagreement|some argue|others argue|some say|"
+            r"others say|allegedly?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "causal",
+        re.compile(
+            r"\b(because|due to|causes?|caused by|leads? to|led to|results? in|"
+            r"resulted in|therefore|thus|hence|consequently|triggers?|in order to|"
+            r"so that|as a result)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_SINGLE_SOURCE_HEDGE = re.compile(
+    r"\b(according to (?:one|a single) source|at least one source|"
+    r"one source (?:reports|says|claims|suggests)|based on a single source|"
+    r"only one source|single source)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 # Models occasionally typeset citations with full-width or CJK brackets, e.g.
 # 【ev_1a2b3c4d】. Those are visually identical to [ev_1a2b3c4d] and pass a human
@@ -125,9 +178,11 @@ REPAIR_PROMPT = """Your draft failed citation checks:
 
 Return the corrected draft as markdown only, no fences. Change only what is
 needed: add ids to every uncited paragraph; rewrite any markdown table or
-bullet list as cited prose paragraphs. If no evidence supports a point, delete
-it or move it to Limitations. Remove ids that are not in the evidence list, and
-delete any URL from the prose. Keep the structure."""
+bullet list as cited prose paragraphs; for a multi_source_required claim, cite
+ids from two different source domains or narrow/hedge it as resting on one
+source. If no evidence supports a point, delete it or move it to Limitations.
+Remove ids that are not in the evidence list, and delete any URL from the prose.
+Keep the structure."""
 
 
 class WriterError(RuntimeError):
@@ -245,6 +300,52 @@ def build_brief(
     return "\n\n".join(blocks)
 
 
+def _source_key(value: str) -> str:
+    """Normalize a URL or bare domain for source-independence checks."""
+    value = (value or "").strip().lower()
+    if not value:
+        return ""
+    if "://" in value:
+        return domain(value)
+    return value.removeprefix("www.").strip("/")
+
+
+def _claim_kinds(sentence: str) -> list[str]:
+    return [kind for kind, pattern in _CLAIM_KINDS if pattern.search(sentence)]
+
+
+def _format_conflicts(
+    conflicts: Sequence[object],
+    store: EvidenceStore,
+    allowed: set[str],
+) -> str:
+    """Render verification conflicts as writer-visible id-first notes."""
+    lines: list[str] = []
+    for conflict in conflicts:
+        if isinstance(conflict, Mapping):
+            ids = [str(value) for value in conflict.get("ids", [])]
+            why = str(conflict.get("why", ""))
+        else:
+            ids = [str(value) for value in getattr(conflict, "ids", [])]
+            why = str(getattr(conflict, "why", ""))
+        sides: list[str] = []
+        for evidence_id in ids:
+            item = store.get(evidence_id)
+            if item is None:
+                continue
+            label = f"[{evidence_id}]" if evidence_id in allowed else (
+                f"({evidence_id}, not citable)"
+            )
+            sides.append(f"{label} {item.claim} [{domain(item.url)}]")
+        if not sides:
+            continue
+        line = " vs ".join(sides)
+        if why:
+            line += f" — {why}"
+        lines.append(f"- {line}")
+    return "\n".join(lines) or "- none found"
+
+
 def extract_ids(text: str) -> list[str]:
     found: list[str] = []
     for match in BRACKET_RE.finditer(normalize_citations(text)):
@@ -292,7 +393,11 @@ def _iter_blocks(body: str) -> list[tuple[str, str]]:
     return blocks
 
 
-def check_draft(body: str, allowed: set[str]) -> list[Problem]:
+def check_draft(
+    body: str,
+    allowed: set[str],
+    source_by_id: Mapping[str, str] | None = None,
+) -> list[Problem]:
     """Mechanical checks. No model involved — this must be deterministic."""
     problems: list[Problem] = []
     body = normalize_citations(body)
@@ -361,6 +466,47 @@ def check_draft(body: str, allowed: set[str]) -> list[Problem]:
                     f"no citation in: \"{text[:70]}...\"",
                 )
             )
+
+    if source_by_id:
+        available_domains = {
+            _source_key(source_by_id[evidence_id])
+            for evidence_id in allowed
+            if source_by_id.get(evidence_id)
+        }
+        # If the evidence set itself has only one source domain, corroboration
+        # is impossible; the publication quality gate handles that thinness.
+        if len(available_domains) >= 2:
+            for section, text in _iter_blocks(body):
+                if section.lower().startswith(
+                    ("limitation", "references", "evidence appendix")
+                ):
+                    continue
+                for sentence in _SENTENCE_SPLIT.split(text):
+                    kinds = _claim_kinds(sentence)
+                    if not kinds or _SINGLE_SOURCE_HEDGE.search(sentence):
+                        continue
+                    cited = [
+                        evidence_id
+                        for evidence_id in extract_ids(sentence)
+                        if evidence_id in allowed
+                    ]
+                    if not cited:
+                        continue
+                    domains = {
+                        _source_key(source_by_id[evidence_id])
+                        for evidence_id in cited
+                        if source_by_id.get(evidence_id)
+                    }
+                    if len(domains) >= 2:
+                        continue
+                    problems.append(
+                        Problem(
+                            "multi_source_required",
+                            f"{'/'.join(kinds)} claim cites "
+                            f"{len(domains)} independent source domain(s); "
+                            f"need at least 2: \"{sentence[:70]}...\"",
+                        )
+                    )
 
     return problems
 
@@ -523,12 +669,15 @@ class ReportWriter:
         store: EvidenceStore,
         plan: Plan | None = None,
         gaps: Sequence[str] = (),
+        conflicts: Sequence[object] = (),
     ) -> Report:
         items = store.citable()
         if not items:
             raise WriterError("no citable evidence: every record failed verification")
 
         allowed = {item.id for item in items}
+        source_by_id = {item.id: item.url for item in items}
+        conflict_text = _format_conflicts(conflicts, store, allowed)
         uncovered: list[str] = []
         if plan is not None:
             covered = {
@@ -568,6 +717,8 @@ class ReportWriter:
             f"UNCOVERED SUB-QUESTIONS (do not answer from general knowledge):\n"
             f"{uncovered_text}\n\n"
             f"GAPS FOUND DURING RESEARCH:\n{gap_text}\n\n"
+            f"CONFLICTS FLAGGED BETWEEN SOURCES (report both sides; cite only "
+            f"citable ids):\n{conflict_text}\n\n"
             f"EVIDENCE (the only legal ids):\n{build_brief(items, store=store)}"
         )
         messages: list[Message] = [
@@ -585,7 +736,7 @@ class ReportWriter:
         body = normalize_citations(_strip_fences(response.message.content))
         messages.append(response.message)
 
-        problems = check_draft(body, allowed)
+        problems = check_draft(body, allowed, source_by_id=source_by_id)
         if not body.strip():
             problems.append(
                 Problem(
@@ -617,7 +768,7 @@ class ReportWriter:
                     _strip_fences(response.message.content)
                 )
                 messages.append(response.message)
-                problems = check_draft(body, allowed)
+                problems = check_draft(body, allowed, source_by_id=source_by_id)
                 if not body.strip():
                     problems.append(
                         Problem(

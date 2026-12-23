@@ -18,6 +18,7 @@ from research_agent.subagent import (
     ResearchBatch,
     SubAgentResult,
 )
+from research_agent.verify import Contradiction, VerificationReport
 from research_agent.writer import Report
 
 
@@ -290,6 +291,49 @@ def test_publication_quality_gate_blocks_a_thin_report(monkeypatch):
     assert result.quality is not None and result.quality.status == "insufficient"
     codes = {problem.code for problem in result.report.errors}
     assert "insufficient_sources" in codes
+
+
+def test_pipeline_passes_verification_conflicts_to_the_writer(monkeypatch):
+    fake_stages(monkeypatch)
+    seen: list[list[Contradiction]] = []
+
+    class CapturingWriter(FakeWriter):
+        async def write(self, *, question, plan, store, gaps, conflicts=()):
+            seen.append(list(conflicts))
+            return await super().write(
+                question=question,
+                plan=plan,
+                store=store,
+                gaps=gaps,
+                conflicts=conflicts,
+            )
+
+    async def fake_verify_store(client, store, **kwargs):
+        items = store.verified_items
+        for item in items:
+            item.support = "supported"
+            item.trust = "primary"
+        return VerificationReport(
+            contradictions=[
+                Contradiction(
+                    ids=[items[0].id, items[1].id], why="They assert opposites."
+                )
+            ]
+        )
+
+    monkeypatch.setattr(pipeline_module, "ReportWriter", CapturingWriter)
+    monkeypatch.setattr(pipeline_module, "verify_store", fake_verify_store)
+    pipeline = ResearchPipeline(
+        BoomClient(), tools=[], config=PipelineConfig(verify=True)
+    )
+
+    result = asyncio.run(pipeline.run("Do the sources disagree?"))
+
+    assert result.ok is True
+    assert len(seen) == 1 and len(seen[0]) == 1
+    assert seen[0][0].why == "They assert opposites."
+    assert result.quality is not None and result.quality.conflicts == 1
+    assert result.quality.limited is True
 
 
 def test_pipeline_surfaces_a_limited_quality_note(monkeypatch):

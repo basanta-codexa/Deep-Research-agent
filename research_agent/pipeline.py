@@ -315,7 +315,17 @@ class ResearchPipeline:
             try:
                 result.report = await ReportWriter(
                     self.client, max_tokens=cfg.writer_max_tokens
-                ).write(question=question, plan=plan, store=result.store, gaps=gaps)
+                ).write(
+                    question=question,
+                    plan=plan,
+                    store=result.store,
+                    gaps=gaps,
+                    conflicts=(
+                        result.verification.contradictions
+                        if result.verification is not None
+                        else ()
+                    ),
+                )
             except WriterError as exc:
                 return self._fail(tracer, result, "write", exc)
             except Exception as exc:

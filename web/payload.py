@@ -66,8 +66,24 @@ def build_payload(result: PipelineResult) -> dict[str, Any]:
     ordered = [sources[number] for number in sorted(sources) if sources[number]["passages"]]
 
     verdicts = {name: 0 for name in _VERDICTS}
+    conflicts: list[dict[str, Any]] = []
     if result.verification is not None:
         verdicts.update(result.verification.counts())
+        for conflict in result.verification.contradictions:
+            sides = []
+            for evidence_id in conflict.ids:
+                item = store.get(evidence_id)
+                sides.append(
+                    {
+                        "id": evidence_id,
+                        "claim": item.claim if item is not None else "",
+                        "domain": domain(item.url) if item is not None else "",
+                        "number": id_number.get(evidence_id),
+                    }
+                )
+            conflicts.append(
+                {"ids": list(conflict.ids), "why": conflict.why, "sides": sides}
+            )
 
     trace = result.trace.summary() if result.trace is not None else {}
     stats = store.stats()
@@ -79,15 +95,14 @@ def build_payload(result: PipelineResult) -> dict[str, Any]:
         "markdown": markdown,
         "sources": ordered,
         "quality": quality,
+        "conflicts": conflicts,
         "stats": {
             **stats,
             "cited_passages": sum(len(source["passages"]) for source in ordered),
             "cited_sources": len(ordered),
             "words": report.word_count,
             "verdicts": verdicts,
-            "contradictions": len(result.verification.contradictions)
-            if result.verification is not None
-            else 0,
+            "contradictions": len(conflicts),
             "quality_status": quality["status"] if quality else "unknown",
             "quality_limited": bool(quality and quality.get("limited")),
             "low_confidence_citations": (
