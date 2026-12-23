@@ -88,3 +88,38 @@ def apply_cost(
         return usage, False
     usage.cost_usd = estimate_cost(price, usage.prompt_tokens, usage.completion_tokens)
     return usage, True
+
+
+class BudgetExceeded(RuntimeError):
+    """A run crossed its configured token or cost budget."""
+
+
+@dataclass(slots=True)
+class RunBudget:
+    """Per-run spending limits, checked after every model call.
+
+    An unset limit means unlimited. When a cost cap is set, an unpriced model is
+    refused instead of being treated as free: the cap cannot be verified.
+    """
+
+    max_tokens: int | None = None
+    max_cost_usd: float | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.max_tokens is not None or self.max_cost_usd is not None
+
+    def check(self, usage: Usage, *, priced: bool = True) -> None:
+        if self.max_tokens is not None and usage.total_tokens > self.max_tokens:
+            raise BudgetExceeded(
+                f"run used {usage.total_tokens} tokens, exceeding cap {self.max_tokens}"
+            )
+        if self.max_cost_usd is not None:
+            if not priced:
+                raise BudgetExceeded(
+                    "cost cap is set but the model is unpriced; refusing to continue"
+                )
+            if usage.cost_usd > self.max_cost_usd:
+                raise BudgetExceeded(
+                    f"run cost ${usage.cost_usd:.6f} exceeds cap ${self.max_cost_usd:.6f}"
+                )

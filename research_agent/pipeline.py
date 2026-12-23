@@ -23,6 +23,7 @@ from typing import Callable, Sequence
 from .evidence import EvidenceStore
 from .llm import LLMClient, Usage
 from .planning import Plan, Planner, SubQuestion
+from .pricing import RunBudget
 from .retrieval.cache import CacheBackend
 from .subagent import ResearchBatch, ResearchOrchestrator
 from .tools.registry import Tool
@@ -39,6 +40,9 @@ class PipelineConfig:
     writer_max_tokens: int = 1800
     judge_concurrency: int = 4
     check_conflicts: bool = True
+    # Per-run spending limits, enforced after every model call. None = unlimited.
+    max_tokens: int | None = None
+    max_cost_usd: float | None = None
     # Ablations. Defaults preserve the full plan -> research -> verify -> write
     # pipeline; the eval flags flip these deliberately.
     verify: bool = True
@@ -126,12 +130,22 @@ class ResearchPipeline:
             "verify": self.config.verify,
             "single_agent": self.config.single_agent,
         }
+        budget = RunBudget(
+            max_tokens=self.config.max_tokens,
+            max_cost_usd=self.config.max_cost_usd,
+        )
         if tracer is None:
-            tracer = Tracer(question[:120], attributes=meta)
+            tracer = Tracer(
+                question[:120],
+                attributes=meta,
+                budget=budget if budget.enabled else None,
+            )
         else:
             # A caller-supplied tracer (the web UI) already has listeners; fill
             # in the run metadata without overwriting anything it set.
             tracer.attributes = {**meta, **tracer.attributes}
+            if budget.enabled and tracer.budget is None:
+                tracer.budget = budget
         # A cancelled run (timeout) never returns a result, so the eval needs a
         # handle on the partial trace to explain where the time went.
         self.last_trace = tracer

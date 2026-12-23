@@ -7,7 +7,9 @@ import pytest
 
 from research_agent.llm import LLMResponse, Message, Usage
 from research_agent.pricing import (
+    BudgetExceeded,
     Price,
+    RunBudget,
     apply_cost,
     estimate_cost,
     lookup,
@@ -280,6 +282,57 @@ def test_tracing_client_works_without_a_tracer():
     inner = FakeInner(Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
     client = TraceLLMClient(inner)
     response = asyncio.run(client.chat([Message.user("hi")]))
+    assert response.message.content == "ok"
+
+
+def test_budget_stops_later_calls_after_token_cap():
+    inner = FakeInner(Usage(prompt_tokens=100, completion_tokens=50, total_tokens=150))
+    client = TraceLLMClient(inner)
+    tracer = Tracer("budget", budget=RunBudget(max_tokens=200))
+
+    with tracer.activate():
+        asyncio.run(client.chat([Message.user("hi")]))
+        with pytest.raises(BudgetExceeded):
+            asyncio.run(client.chat([Message.user("again")]))
+        # Even if a stage swallows the error, a retry must not call the model.
+        with pytest.raises(BudgetExceeded):
+            asyncio.run(client.chat([Message.user("retry")]))
+
+    assert inner.calls == 2
+    assert tracer.usage().total_tokens == 300
+
+
+def test_budget_stops_a_call_after_cost_cap():
+    inner = FakeInner(Usage(prompt_tokens=1000, completion_tokens=500, total_tokens=1500))
+    client = TraceLLMClient(inner)
+    tracer = Tracer("budget", budget=RunBudget(max_cost_usd=0.0001))
+
+    with tracer.activate():
+        with pytest.raises(BudgetExceeded):
+            asyncio.run(client.chat([Message.user("hi")]))
+
+    assert inner.calls == 1
+
+
+def test_cost_cap_fails_closed_for_an_unpriced_model():
+    inner = FakeInner(Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
+    inner.name = "mystery"
+    client = TraceLLMClient(inner)
+    tracer = Tracer("budget", budget=RunBudget(max_cost_usd=10.0))
+
+    with tracer.activate():
+        with pytest.raises(BudgetExceeded):
+            asyncio.run(client.chat([Message.user("hi")]))
+
+
+def test_token_cap_does_not_require_a_price():
+    inner = FakeInner(Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
+    inner.name = "mystery"
+    client = TraceLLMClient(inner)
+    tracer = Tracer("budget", budget=RunBudget(max_tokens=100))
+
+    with tracer.activate():
+        response = asyncio.run(client.chat([Message.user("hi")]))
     assert response.message.content == "ok"
 
 

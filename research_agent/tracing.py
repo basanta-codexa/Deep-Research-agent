@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
 from .llm import LLMClient, LLMResponse, Message, Usage
-from .pricing import apply_cost
+from .pricing import RunBudget, apply_cost
 
 # --------------------------------------------------------------------------- #
 # current tracer / current span
@@ -127,12 +127,14 @@ class Tracer:
         name: str = "run",
         attributes: dict[str, Any] | None = None,
         listeners: Sequence[SpanListener] | None = None,
+        budget: RunBudget | None = None,
     ) -> None:
         self.trace_id = uuid.uuid4().hex[:12]
         self.name = name
         self.attributes = dict(attributes or {})
         self.started_at = datetime.now(timezone.utc)
         self.spans: list[Span] = []
+        self.budget = budget
         self._listeners: list[SpanListener] = list(listeners or ())
         self._t0 = time.perf_counter()
         self._stack: ContextVar[tuple[Span, ...]] = ContextVar(
@@ -627,6 +629,17 @@ class TraceLLMClient(LLMClient):
         json_mode: bool = False,
         reasoning_effort: str | None = None,
     ) -> LLMResponse:
+        tracer = current_tracer()
+        if tracer is not None and tracer.budget is not None:
+            # Pre-flight: a stage may swallow the post-call BudgetExceeded and
+            # retry. Refuse to spend again once the cap is already crossed.
+            prior_unpriced = any(
+                entry.kind == "llm" and not entry.attributes.get("priced", True)
+                for entry in tracer.spans
+            )
+            tracer.budget.check(
+                tracer.usage(), priced=not prior_unpriced
+            )
         with span(
             "llm",
             kind="llm",
@@ -659,6 +672,8 @@ class TraceLLMClient(LLMClient):
                         "priced": priced,
                     }
                 )
+            if tracer is not None and tracer.budget is not None:
+                tracer.budget.check(tracer.usage(), priced=priced)
             return response
 
     async def aclose(self) -> None:

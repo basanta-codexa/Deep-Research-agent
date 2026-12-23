@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 
 import research_agent.pipeline as pipeline_module
-from research_agent.llm import Usage
+from research_agent.llm import LLMResponse, Message, Usage
 from research_agent.pipeline import (
     PipelineConfig,
     ResearchPipeline,
@@ -112,6 +112,68 @@ def test_failed_run_still_reports_the_question():
     pipeline = ResearchPipeline(BoomClient(), tools=[])
     result = asyncio.run(pipeline.run("Another question"))
     assert result.question == "Another question"
+
+
+class RecordingClient:
+    name = "groq"
+    model = "openai/gpt-oss-20b"
+
+    def __init__(self, usage: Usage) -> None:
+        self.usage = usage
+        self.calls = 0
+
+    async def chat(self, messages, **kwargs):
+        self.calls += 1
+        return LLMResponse(
+            message=Message.assistant("ok"),
+            model=self.model,
+            usage=self.usage,
+        )
+
+    async def aclose(self) -> None:
+        return None
+
+
+class ChatPlanner(FakePlanner):
+    async def plan(self, question: str):
+        response = await self.client.chat([Message.user(question)])
+        plan = Plan(
+            restated=question,
+            sub_questions=[
+                SubQuestion(
+                    question=f"Part {index} of {question}",
+                    search_query=f"part {index}",
+                    why="test evidence",
+                )
+                for index in range(3)
+            ],
+        )
+        return (
+            plan,
+            response.usage.prompt_tokens,
+            response.usage.completion_tokens,
+        )
+
+
+def test_pipeline_enforces_the_configured_token_budget(monkeypatch):
+    monkeypatch.setattr(pipeline_module, "Planner", ChatPlanner)
+    client = RecordingClient(
+        Usage(prompt_tokens=300, completion_tokens=300, total_tokens=600)
+    )
+    pipeline = ResearchPipeline(
+        client,
+        tools=[],
+        config=PipelineConfig(max_tokens=100),
+    )
+
+    result = asyncio.run(pipeline.run("Will the token budget stop the planner?"))
+
+    assert result.ok is False
+    assert result.error is not None and result.error.startswith("plan: BudgetExceeded")
+    assert client.calls == 1
+    assert result.trace is not None
+    assert result.trace.budget is not None
+    assert result.trace.budget.max_tokens == 100
 
 
 def test_a_failed_run_still_produces_a_trace():
