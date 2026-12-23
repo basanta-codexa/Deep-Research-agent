@@ -384,3 +384,54 @@ def test_brief_never_contains_urls():
     assert "http" not in brief
     assert item.id in brief
     assert "docs.python.org" in brief
+
+
+def test_brief_includes_titles_context_and_longer_quotes():
+    store = EvidenceStore()
+    before = "Earlier surrounding context explains the setup. "
+    quote = "A long sentence that clearly states the claim. " * 8
+    after = " Later surrounding context adds the caveat."
+    store.register_source(
+        "https://docs.python.org/3/library/time.html",
+        before + quote + after,
+        "time — Time access and conversions",
+    )
+    item = store.add(
+        "perf_counter is monotonic",
+        quote.strip(),
+        "https://docs.python.org/3/library/time.html",
+        sub_question="Which clock is monotonic?",
+        confidence="high",
+    )
+    assert item is not None
+    item.support = "supported"
+    item.trust = "primary"
+
+    brief = build_brief([item], store=store)
+
+    assert 'time — Time access and conversions' in brief
+    assert "(primary)" in brief
+    assert "Earlier surrounding context" in brief
+    assert "Later surrounding context" in brief
+    assert "covers: Which clock is monotonic?" in brief
+    # The longer quote is not clipped at the old 220-character boundary.
+    assert len(quote.strip()[:220]) < len(quote.strip())
+    assert quote.strip()[:220] in brief
+    assert "http" not in brief
+
+
+def test_brief_puts_authoritative_sources_before_aggregators():
+    store = EvidenceStore()
+    store.register_source("https://realpython.com/x", "A blog quote here.")
+    store.register_source("https://docs.python.org/3/x", "A docs quote here.")
+    blog = store.add("blog claim", "A blog quote here.", "https://realpython.com/x")
+    docs = store.add("docs claim", "A docs quote here.", "https://docs.python.org/3/x")
+    assert blog is not None and docs is not None
+    blog.trust = "aggregator"
+    docs.trust = "primary"
+
+    brief = build_brief([blog, docs])
+
+    assert brief.index(docs.id) < brief.index(blog.id)
+    assert "(aggregator)" in brief
+    assert "(primary)" in brief

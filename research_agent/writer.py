@@ -27,7 +27,8 @@ from dataclasses import dataclass, field
 from typing import Sequence
 from urllib.parse import urlsplit
 
-from .evidence import Evidence, EvidenceStore
+from .authority import source_tier, trust_rank
+from .evidence import Evidence, EvidenceStore, locate_quote
 from .llm import LLMClient, LLMResponse, Message, Usage
 from .planning import Plan
 from .structured import strip_fences
@@ -61,10 +62,11 @@ def normalize_citations(text: str) -> str:
     """Map look-alike brackets to ASCII so ids are actually extractable."""
     return (text or "").translate(_UNICODE_BRACKETS)
 
-WRITER_PROMPT = """You write short, dense research briefs for software engineers.
+WRITER_PROMPT = """You write dense, well-sourced research briefs for software engineers.
 
 You do NOT have the internet. You have a list of verified evidence records, each
-with an id, a claim, a quote and a source domain.
+with an id, a claim, a quote (with surrounding context when available), a source
+domain, the source's trust tier, and its title.
 
 Hard rules:
 1. After every factual sentence, cite the ids that support it: [ev_1a2b3c4d].
@@ -76,17 +78,26 @@ Hard rules:
 4. Do not state anything the evidence does not say. If the evidence is thin,
    one-sided or contradictory, say so under Limitations.
 5. No filler. No "in today's fast-paced world", no "in conclusion".
-6. Each record may be tagged [support, trust]. If support is "partial", hedge
-   the sentence ("at least one source reports..."). If trust is "aggregator",
-   prefer a "primary" source making the same point. Never cite a claim more
-   strongly than its quote allows.
-7. The user message may list UNCOVERED SUB-QUESTIONS. Do not answer those from
+6. Each record is tagged [support, trust]. If support is "partial", hedge
+   the sentence ("at least one source reports..."). Prefer "primary" or
+   "community" sources over "aggregator"/"unknown" ones; when several records
+   cover the same point, cite the stronger source at least once. Never cite a
+   claim more strongly than its quote allows.
+7. Important generalized, comparative, controversial or causal claims need
+   support from TWO independent sources (different source domains), e.g. words
+   like "always", "never", "better", "faster", "causes", "leads to", "because".
+   Cite two ids from different sources in that sentence, or narrow/hedge the
+   claim and say it rests on one source.
+8. If the user message lists CONFLICTS, report the disagreement explicitly,
+   citing both sides, instead of silently choosing one. If there is only one
+   source for a key point, say that under Limitations.
+9. The user message may list UNCOVERED SUB-QUESTIONS. Do not answer those from
    general knowledge. Mention the gap under Limitations and omit that section.
-8. Do not use markdown tables or bullet lists. Write cited prose paragraphs
-   instead. A table row or bullet is a factual claim, and the checker treats it
-   as an uncited paragraph unless it carries an id; prose is unambiguous.
+10. Do not use markdown tables or bullet lists. Write cited prose paragraphs
+    instead. A table row or bullet is a factual claim, and the checker treats it
+    as an uncited paragraph unless it carries an id; prose is unambiguous.
 
-Length: 350-550 words. Output markdown in exactly this shape:
+Length: 450-700 words. Output markdown in exactly this shape:
 
 # <specific title, not "Research Report">
 
@@ -96,7 +107,7 @@ Length: 350-550 words. Output markdown in exactly this shape:
 ## <section answering part of the question>
 <...>
 
-## <2-4 sections in total>
+## <3-4 content sections in total>
 
 ## Limitations
 - <what the evidence cannot establish>
@@ -153,22 +164,80 @@ def domain(url: str) -> str:
     return urlsplit(url).netloc.lower().removeprefix("www.")
 
 
-def build_brief(items: Sequence[Evidence], *, max_chars: int = 9000) -> str:
-    """Compact, id-first view of the evidence. No URLs, no page text."""
+def _quote_context(
+    item: Evidence, store: EvidenceStore | None, *, quote_chars: int, context_chars: int
+) -> tuple[str, str]:
+    """Return (quote, surrounding snippet) with whitespace normalized."""
+    quote = " ".join(item.quote.split())[:quote_chars]
+    if store is None:
+        return quote, ""
+    text = store.source_text(item.url)
+    if not text:
+        return quote, ""
+    start, end = item.span_start, item.span_end
+    if start is None or end is None:
+        span = locate_quote(text, item.quote)
+        if not span.ok:
+            return quote, ""
+        start, end = span.start, span.end
+    start = max(0, min(start, len(text)))
+    end = max(start, min(end, len(text)))
+    before = text[max(0, start - context_chars) : start]
+    after = text[end : end + context_chars]
+    snippet = " ".join((before + text[start:end] + after).split())
+    if not snippet or " ".join(item.quote.split()) == snippet:
+        return quote, ""
+    prefix = "…" if start > context_chars else ""
+    suffix = "…" if end + context_chars < len(text) else ""
+    return quote, (prefix + snippet + suffix)[: context_chars * 3]
+
+
+def build_brief(
+    items: Sequence[Evidence],
+    *,
+    max_chars: int = 14000,
+    store: EvidenceStore | None = None,
+) -> str:
+    """Compact, id-first view of the evidence. No URLs, no page text.
+
+    Stronger sources come first so a tight budget drops low-authority trivia
+    before primary documentation. Each record carries the source title, tier,
+    sub-question(s), a longer quote and (when the store is available) a short
+    surrounding context snippet.
+    """
+    ordered = sorted(
+        items,
+        key=lambda item: (
+            trust_rank(item.trust if item.trust != "unknown" else source_tier(item.url))
+        ),
+    )
     blocks: list[str] = []
     used = 0
-    for item in items:
-        quote = " ".join(item.quote.split())[:220]
+    for item in ordered:
+        quote, context = _quote_context(
+            item, store, quote_chars=420, context_chars=220
+        )
         tag = (
             f" [{item.support}, {item.trust}]"
             if item.support != "unchecked"
             else ""
         )
-        block = (
-            f"[{item.id}]{tag} {item.claim}\n"
-            f'    quote: "{quote}"\n'
-            f"    source: {domain(item.url)}"
-        )
+        tier = item.trust if item.trust != "unknown" else source_tier(item.url)
+        title = " ".join(item.title.split())
+        source = f"{domain(item.url)} ({tier})"
+        if title:
+            source += f' — "{title[:140]}"'
+        lines = [
+            f"[{item.id}]{tag} {item.claim}",
+            f'    quote: "{quote}"',
+        ]
+        if context and context != quote:
+            lines.append(f'    context: "{context}"')
+        lines.append(f"    source: {source}")
+        if item.sub_questions:
+            covers = "; ".join(q[:140] for q in item.sub_questions[:2])
+            lines.append(f"    covers: {covers}")
+        block = "\n".join(lines)
         if used + len(block) > max_chars:
             break
         blocks.append(block)
@@ -499,7 +568,7 @@ class ReportWriter:
             f"UNCOVERED SUB-QUESTIONS (do not answer from general knowledge):\n"
             f"{uncovered_text}\n\n"
             f"GAPS FOUND DURING RESEARCH:\n{gap_text}\n\n"
-            f"EVIDENCE (the only legal ids):\n{build_brief(items)}"
+            f"EVIDENCE (the only legal ids):\n{build_brief(items, store=store)}"
         )
         messages: list[Message] = [
             Message.system(WRITER_PROMPT),
