@@ -687,6 +687,12 @@ def test_classifier_keeps_the_specific_writer_cause_ahead_of_its_symptoms():
         == "uncited_prose"
     )
     assert (
+        classify_failure(
+            failed(writer_errors=["insufficient_sources: only 1 distinct source"])
+        )
+        == "quality_gate"
+    )
+    assert (
         classify_failure(failed(writer_errors=["missing_section: no Summary"]))
         == "writer_contract"
     )

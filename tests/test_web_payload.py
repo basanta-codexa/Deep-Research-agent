@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from research_agent.evidence import EvidenceStore
 from research_agent.pipeline import PipelineResult
+from research_agent.quality import QualityAssessment
 from research_agent.writer import Report
 from web.payload import build_payload
 
@@ -105,3 +106,24 @@ def test_verdicts_are_zero_filled():
         "unsupported": 0,
         "contradicted": 0,
     }
+
+
+def test_payload_surfaces_quality_status_for_the_ui():
+    result, _ = _result()
+    result.quality = QualityAssessment(
+        status="limited",
+        notes=["1 cited claim(s) are marked low confidence"],
+        low_confidence_citations=1,
+        subquestions_total=2,
+        subquestions_covered=1,
+        coverage=0.5,
+    )
+    payload = build_payload(result)
+
+    assert payload["quality"]["status"] == "limited"
+    assert payload["quality"]["limited"] is True
+    assert payload["quality"]["low_confidence_citations"] == 1
+    assert payload["stats"]["quality_status"] == "limited"
+    assert payload["stats"]["quality_limited"] is True
+    assert payload["stats"]["low_confidence_citations"] == 1
+    assert payload["stats"]["subquestion_coverage"] == 0.5

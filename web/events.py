@@ -168,10 +168,16 @@ async def stream_run(
         yield sse({"type": "done", "ok": False})
         return
 
-    if result is None or result.report is None:
-        message = (
-            result.error if result is not None and result.error else "no report produced"
-        )
+    if result is None or result.report is None or not result.report.ok:
+        if result is not None and result.report is not None and result.report.errors:
+            message = "; ".join(
+                f"{problem.code}: {problem.detail}"
+                for problem in result.report.errors
+            )
+        elif result is not None and result.error:
+            message = result.error
+        else:
+            message = "no report produced"
         log.warning(
             "run failed trace=%s elapsed=%.0fs error=%s stage_errors=%s",
             tracer.trace_id,

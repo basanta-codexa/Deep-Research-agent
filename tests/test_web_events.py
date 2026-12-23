@@ -10,7 +10,7 @@ import pytest
 from research_agent.evidence import EvidenceStore
 from research_agent.pipeline import PipelineResult
 from research_agent.tracing import Tracer
-from research_agent.writer import Report
+from research_agent.writer import Problem, Report
 from web.events import sse, span_payload, stream_run
 
 URL = "https://example.com/gil"
@@ -130,6 +130,21 @@ def test_result_with_error_sends_error_and_done():
     assert events[-1][1] == {"type": "done", "ok": False}
     error = next(payload for event, payload in events if event == "error")
     assert "planner exploded" in error["message"]
+
+
+def test_failed_report_does_not_publish_a_payload():
+    result = make_result()
+    assert result.report is not None
+    result.report.errors.append(
+        Problem("insufficient_sources", "report cites 1 distinct source; need 2")
+    )
+    events = parse(asyncio.run(collect(FakePipeline(result))))
+    types = [event for event, _ in events]
+    assert "report" not in types
+    assert "error" in types
+    error = next(payload for event, payload in events if event == "error")
+    assert "insufficient_sources" in error["message"]
+    assert events[-1][1] == {"type": "done", "ok": False}
 
 
 def test_timeout_cancels_the_run():

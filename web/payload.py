@@ -71,12 +71,14 @@ def build_payload(result: PipelineResult) -> dict[str, Any]:
 
     trace = result.trace.summary() if result.trace is not None else {}
     stats = store.stats()
+    quality = result.quality.to_dict() if result.quality is not None else None
 
     return {
         "question": result.question,
         "html": render_markdown(markdown),
         "markdown": markdown,
         "sources": ordered,
+        "quality": quality,
         "stats": {
             **stats,
             "cited_passages": sum(len(source["passages"]) for source in ordered),
@@ -86,6 +88,15 @@ def build_payload(result: PipelineResult) -> dict[str, Any]:
             "contradictions": len(result.verification.contradictions)
             if result.verification is not None
             else 0,
+            "quality_status": quality["status"] if quality else "unknown",
+            "quality_limited": bool(quality and quality.get("limited")),
+            "low_confidence_citations": (
+                quality.get("low_confidence_citations", 0) if quality else 0
+            ),
+            "partial_citations": (
+                quality.get("partial_citations", 0) if quality else 0
+            ),
+            "subquestion_coverage": quality.get("coverage") if quality else None,
         },
         "verdicts": verdicts,
         "usage": {

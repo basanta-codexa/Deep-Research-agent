@@ -10,6 +10,7 @@ from research_agent.pipeline import (
     single_agent_plan,
 )
 from research_agent.planning import Plan, SubQuestion
+from research_agent.quality import QualityAssessment
 from research_agent.retrieval.cache import NullCache
 from research_agent.subagent import (
     EXTRACT_PROMPT,
@@ -56,25 +57,40 @@ class ExplodingPlanner:
 
 
 class FakeOrchestrator:
-    def __init__(self, client, tools, *, concurrency=2, max_steps=3) -> None:
+    def __init__(self, client, tools, *, concurrency=2, max_steps=5) -> None:
         self.client = client
         self.tools = tools
 
     async def run(self, sub_questions, **kwargs):
-        url = "https://example.com/fact"
-        text = "A fact that supports the claim."
-        finding = FindingModel(
-            claim="the claim", quote=text, url=url, confidence="high"
-        )
-        result = SubAgentResult(
-            question=sub_questions[0].question,
-            search_query=sub_questions[0].search_query,
-            findings=[finding],
-            source_texts={url: text},
-            source_titles={url: "Example"},
-        )
+        results = []
+        for q_index, sub_question in enumerate(sub_questions):
+            findings = []
+            source_texts = {}
+            source_titles = {}
+            for index in range(3):
+                url = f"https://docs.python.org/3/fact-{q_index}-{index}"
+                text = f"Fact {q_index}-{index} supports the claim."
+                findings.append(
+                    FindingModel(
+                        claim=f"the claim {q_index}-{index}",
+                        quote=text,
+                        url=url,
+                        confidence="high",
+                    )
+                )
+                source_texts[url] = text
+                source_titles[url] = "Python Docs"
+            results.append(
+                SubAgentResult(
+                    question=sub_question.question,
+                    search_query=sub_question.search_query,
+                    findings=findings,
+                    source_texts=source_texts,
+                    source_titles=source_titles,
+                )
+            )
         return ResearchBatch(
-            results=[result], usage=Usage(), wall_clock_s=0.0, concurrency=1
+            results=results, usage=Usage(), wall_clock_s=0.0, concurrency=1
         )
 
 
@@ -82,13 +98,15 @@ class FakeWriter:
     def __init__(self, client, *, max_tokens: int = 1800) -> None:
         self.client = client
 
-    async def write(self, *, question, plan, store, gaps):
-        item = store.verified_items[0]
+    async def write(self, *, question, plan, store, gaps, conflicts=()):
+        items = store.verified_items
+        cited_ids = [item.id for item in items]
+        body = " ".join(f"Fact {index} [{item.id}]." for index, item in enumerate(items))
         return Report(
-            markdown="# Report\n\nA fact [1].",
-            body="A fact that supports the claim.",
-            cited_ids=[item.id],
-            word_count=5,
+            markdown=f"# Report\n\n{body}",
+            body=body,
+            cited_ids=cited_ids,
+            word_count=len(body.split()),
         )
 
 
@@ -252,6 +270,47 @@ def test_verify_can_be_disabled_without_losing_citations(monkeypatch):
 def test_extractor_prompt_requires_atomic_claims():
     assert "ONE atomic statement" in EXTRACT_PROMPT
     assert "narrower claim" in EXTRACT_PROMPT
+
+
+def test_publication_quality_gate_blocks_a_thin_report(monkeypatch):
+    fake_stages(monkeypatch)
+    pipeline = ResearchPipeline(
+        BoomClient(),
+        tools=[],
+        config=PipelineConfig(
+            verify=False,
+            quality_min_sources=100,
+        ),
+    )
+
+    result = asyncio.run(pipeline.run("Does the quality gate block thin reports?"))
+
+    assert result.ok is False
+    assert result.report is not None and result.report.ok is False
+    assert result.quality is not None and result.quality.status == "insufficient"
+    codes = {problem.code for problem in result.report.errors}
+    assert "insufficient_sources" in codes
+
+
+def test_pipeline_surfaces_a_limited_quality_note(monkeypatch):
+    fake_stages(monkeypatch)
+    quality = QualityAssessment(
+        status="limited",
+        ok=True,
+        notes=["1 cited claim(s) are marked low confidence"],
+    )
+    monkeypatch.setattr(pipeline_module, "assess_quality", lambda *a, **k: quality)
+    pipeline = ResearchPipeline(
+        BoomClient(), tools=[], config=PipelineConfig(verify=False)
+    )
+
+    result = asyncio.run(pipeline.run("Will limited evidence be labelled?"))
+
+    assert result.ok is True
+    assert result.quality is quality
+    assert result.report is not None
+    assert "Evidence quality: limited evidence" in result.report.markdown
+    assert any(w.code == "limited_evidence" for w in result.report.warnings)
 
 
 def test_null_cache_never_stores_anything():

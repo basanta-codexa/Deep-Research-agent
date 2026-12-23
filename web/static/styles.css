@@ -49,6 +49,28 @@ body {
 
 body.locked { overflow: hidden; }
 
+.quality-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: baseline;
+  margin: 0 0 18px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  border: 1px solid var(--warn-soft);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.quality-banner.insufficient {
+  border-color: var(--bad-soft);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.quality-banner span { color: var(--ink-soft); }
+
 button { font-family: inherit; }
 a { color: inherit; }
 

@@ -549,6 +549,7 @@ function reportSummary(data) {
   const judged = Object.values(verdicts).reduce((sum, value) => sum + value, 0);
   const good = (verdicts.supported || 0) + (verdicts.partial || 0);
   const trace = data.trace || {};
+  const quality = data.quality || null;
 
   const tags = [
     `${stats.cited_passages || 0} cited quotes`,
@@ -556,6 +557,11 @@ function reportSummary(data) {
     `${stats.words || 0} words`,
   ];
   if (judged) tags.push(`${good}/${judged} supported`);
+  if (quality && quality.coverage != null && quality.subquestions_total) {
+    tags.push(
+      `${quality.subquestions_covered}/${quality.subquestions_total} sub-questions covered`,
+    );
+  }
   tags.push(formatDuration(trace.duration_ms || 0));
   tags.push(formatCost(trace.cost_usd));
 
@@ -563,7 +569,24 @@ function reportSummary(data) {
     .map((text) => `<span class="tag">${escapeHtml(text)}</span>`)
     .join("");
 
-  return `<div class="report-hero"><span class="ready">report ready</span>${chips}</div>`;
+  let banner = "";
+  if (quality && quality.status && quality.status !== "ok") {
+    const reasons = [
+      ...(quality.issues || []).map((issue) => issue.detail),
+      ...(quality.notes || []),
+    ];
+    const label =
+      quality.status === "limited" ? "limited evidence" : "quality gate failed";
+    banner =
+      `<div class="quality-banner ${escapeHtml(quality.status)}">` +
+      `<strong>${escapeHtml(label)}</strong>` +
+      (reasons.length
+        ? `<span>${escapeHtml(reasons.join("; "))}</span>`
+        : "") +
+      `</div>`;
+  }
+
+  return `<div class="report-hero"><span class="ready">report ready</span>${chips}</div>${banner}`;
 }
 
 /* ------------------------------------------------------------------ */

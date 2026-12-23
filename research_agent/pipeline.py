@@ -24,12 +24,13 @@ from .evidence import EvidenceStore
 from .llm import LLMClient, Usage
 from .planning import Plan, Planner, SubQuestion
 from .pricing import RunBudget
+from .quality import QualityAssessment, add_quality_note, assess_quality
 from .retrieval.cache import CacheBackend
 from .subagent import ResearchBatch, ResearchOrchestrator
 from .tools.registry import Tool
 from .tracing import Tracer, TraceLLMClient
 from .verify import VerificationReport, verify_store
-from .writer import Report, ReportWriter, WriterError
+from .writer import Problem, Report, ReportWriter, WriterError
 
 
 @dataclass(slots=True)
@@ -40,6 +41,13 @@ class PipelineConfig:
     writer_max_tokens: int = 1800
     judge_concurrency: int = 4
     check_conflicts: bool = True
+    # Publication quality gate. Below these minimums a report is not published;
+    # soft issues (partial/low-confidence claims, conflicts, weak sources) still
+    # publish but are explicitly labelled limited.
+    quality_min_sources: int = 2
+    quality_min_cited_claims: int = 3
+    quality_min_citable_claims: int = 3
+    quality_min_subquestion_coverage: float = 0.5
     # Per-run spending limits, enforced after every model call. None = unlimited.
     max_tokens: int | None = None
     max_cost_usd: float | None = None
@@ -77,6 +85,7 @@ class PipelineResult:
     store: EvidenceStore = field(default_factory=EvidenceStore)
     verification: VerificationReport | None = None
     report: Report | None = None
+    quality: QualityAssessment | None = None
     error: str | None = None
     stage_errors: dict[str, str] = field(default_factory=dict)
     usage: Usage = field(default_factory=Usage)
@@ -129,6 +138,12 @@ class ResearchPipeline:
             "max_steps": self.config.max_steps,
             "verify": self.config.verify,
             "single_agent": self.config.single_agent,
+            "quality_min_sources": self.config.quality_min_sources,
+            "quality_min_cited_claims": self.config.quality_min_cited_claims,
+            "quality_min_citable_claims": self.config.quality_min_citable_claims,
+            "quality_min_subquestion_coverage": (
+                self.config.quality_min_subquestion_coverage
+            ),
         }
         budget = RunBudget(
             max_tokens=self.config.max_tokens,
@@ -311,12 +326,42 @@ class ResearchPipeline:
                 for evidence_id in result.report.cited_ids
                 if (cited := result.store.get(evidence_id)) is not None
             }
+            quality = assess_quality(
+                result.report,
+                result.store,
+                plan=plan,
+                conflicts=(
+                    len(result.verification.contradictions)
+                    if result.verification is not None
+                    else 0
+                ),
+                min_sources=cfg.quality_min_sources,
+                min_cited_claims=cfg.quality_min_cited_claims,
+                min_citable_claims=cfg.quality_min_citable_claims,
+                min_subquestion_coverage=cfg.quality_min_subquestion_coverage,
+            )
+            result.quality = quality
+            for issue in quality.issues:
+                result.report.errors.append(Problem(issue.code, issue.detail))
+            if quality.limited:
+                result.report.warnings.append(
+                    Problem(
+                        "limited_evidence",
+                        "; ".join(quality.notes),
+                        severity="warning",
+                    )
+                )
+            result.report.markdown = add_quality_note(
+                result.report.markdown, quality
+            )
             stage_span.attributes.update(
                 {
                     "words": result.report.word_count,
                     "citations": len(result.report.cited_ids),
                     "cited_sources": len(cited_sources),
                     "repaired": result.report.repaired,
+                    "quality": quality.status,
+                    "quality_notes": len(quality.notes),
                 }
             )
         result.timings["write"] = time.perf_counter() - started

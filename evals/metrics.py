@@ -142,6 +142,7 @@ FAILURE_KINDS = (
     "empty_draft",
     "no_citations",
     "uncited_prose",
+    "quality_gate",
     "writer_contract",
     "stage_error",
     "pipeline_error",
@@ -196,6 +197,14 @@ def classify_failure(record: RunRecord) -> str | None:
         return "no_citations"
     if "uncited_paragraph" in codes:
         return "uncited_prose"
+    quality_codes = {
+        "insufficient_sources",
+        "insufficient_citations",
+        "insufficient_citable_claims",
+        "insufficient_coverage",
+    }
+    if any(code in quality_codes for code in codes):
+        return "quality_gate"
     if record.writer_errors:
         return "writer_contract"
 
