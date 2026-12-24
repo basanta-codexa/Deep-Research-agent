@@ -122,6 +122,20 @@ def test_quality_marks_limited_for_weak_or_low_confidence_evidence():
     assert "aggregator" in text
 
 
+def test_quality_marks_limited_for_unresolved_single_source_claims():
+    store, a, b, d, _ = make_store()
+    report = make_report([a.id, b.id, d.id])
+
+    quality = assess_quality(
+        report, store, plan=make_plan(), unresolved_multi_source=1
+    )
+
+    assert quality.status == "limited"
+    assert quality.ok is True
+    text = " ".join(quality.notes)
+    assert "still cite only one source after repair" in text
+
+
 def test_quality_limited_note_is_inserted_before_references():
     assessment = QualityAssessment(
         status="limited", notes=["1 cited claim(s) are marked low confidence"]

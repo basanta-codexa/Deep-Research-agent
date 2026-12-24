@@ -84,6 +84,7 @@ def assess_quality(
     *,
     plan: Plan | None = None,
     conflicts: int = 0,
+    unresolved_multi_source: int = 0,
     min_sources: int = 2,
     min_cited_claims: int = 3,
     min_citable_claims: int = 3,
@@ -196,6 +197,11 @@ def assess_quality(
     if assessment.conflicts:
         assessment.notes.append(
             f"{assessment.conflicts} conflicting source pair(s) were flagged"
+        )
+    if unresolved_multi_source:
+        assessment.notes.append(
+            f"{unresolved_multi_source} important claim(s) still cite only "
+            "one source after repair"
         )
     if assessment.aggregator_sources:
         assessment.notes.append(

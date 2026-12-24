@@ -336,6 +336,11 @@ class ResearchPipeline:
                 for evidence_id in result.report.cited_ids
                 if (cited := result.store.get(evidence_id)) is not None
             }
+            unresolved_multi_source = sum(
+                1
+                for warning in result.report.warnings
+                if warning.code == "multi_source_required"
+            )
             quality = assess_quality(
                 result.report,
                 result.store,
@@ -345,6 +350,7 @@ class ResearchPipeline:
                     if result.verification is not None
                     else 0
                 ),
+                unresolved_multi_source=unresolved_multi_source,
                 min_sources=cfg.quality_min_sources,
                 min_cited_claims=cfg.quality_min_cited_claims,
                 min_citable_claims=cfg.quality_min_citable_claims,

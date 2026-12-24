@@ -237,6 +237,24 @@ def test_explicit_single_source_hedge_allows_one_source():
     assert check_draft(draft, ALLOWED, source_by_id=SOURCES) == []
 
 
+def test_attributed_predictions_and_perspectives_allow_one_source():
+    for summary, evidence_id in (
+        (
+            "Industry experts predict that, over the next decade, engineers "
+            "will build better tools [ev_11111111].",
+            "ev_11111111",
+        ),
+        (
+            "One perspective suggests that the future of software engineering "
+            "lies in collaboration rather than replacement [ev_22222222].",
+            "ev_22222222",
+        ),
+    ):
+        draft = varied_draft(summary)
+        assert evidence_id in draft
+        assert check_draft(draft, ALLOWED, source_by_id=SOURCES) == []
+
+
 def test_claim_type_multi_source_rule_is_skipped_without_source_map():
     draft = varied_draft("Caching leads to faster responses [ev_11111111].")
     assert check_draft(draft, ALLOWED) == []
@@ -506,6 +524,26 @@ def test_writer_repairs_a_single_source_important_claim():
     repair_request = client.requests[1][-1].content
     assert "multi_source_required" in repair_request
     assert "two different source domains" in repair_request
+
+
+def test_unresolved_multi_source_becomes_a_warning_not_a_failed_report():
+    store, one, two = make_two_domain_store()
+    bad = two_domain_draft(one, two)
+    client = FakeClient([bad, bad])
+
+    report = asyncio.run(
+        ReportWriter(client).write(question="Does caching help?", store=store)
+    )
+
+    assert report.ok is True
+    assert report.repaired is True
+    assert client.calls == 2
+    assert report.errors == []
+    warning = next(
+        p for p in report.warnings if p.code == "multi_source_required"
+    )
+    assert warning.severity == "warning"
+    assert "Caching leads to faster responses" in warning.detail
 
 
 def test_writer_surfaces_conflicts_in_the_user_message():

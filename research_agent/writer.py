@@ -88,7 +88,35 @@ _SINGLE_SOURCE_HEDGE = re.compile(
     r"only one source|single source)\b",
     re.IGNORECASE,
 )
+# Attributed predictions and explicitly labelled viewpoints are not presented
+# as established facts, so one source is enough. Without this, ordinary
+# sentences such as "industry experts predict engineers will build better
+# tools" tripped the comparative pattern and blocked an otherwise good report.
+_ATTRIBUTED_OR_SPECULATIVE = re.compile(
+    r"\b("
+    r"according to|"
+    r"one (?:perspective|viewpoint|view|analysis|report|source|observer|"
+    r"commentator|expert|study|author|projection|forecast)|"
+    r"(?:some|several|many|a number of) (?:experts?|analysts?|observers?|"
+    r"researchers?|engineers?|developers?|authors?)\b[^.;]{0,30}?"
+    r"\b(?:predict|forecast|project|expect|anticipate|suggest|argue|believe)\w*|"
+    r"(?:experts?|analysts?|observers?|researchers?|engineers?|developers?|"
+    r"authors?)\s+(?:predict|forecast|project|expect|anticipate|suggest|"
+    r"argue|believe)\w*|"
+    r"predicts?|predicted|predictions?|forecasts?|forecasted|"
+    r"anticipates?|anticipated|envisions?|envisioned|"
+    r"(?:is|are|was|were) (?:expected|projected|predicted|forecast|"
+    r"anticipated|likely|unlikely) to|"
+    r"will (?:likely|probably)"
+    r")\b",
+    re.IGNORECASE,
+)
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+# Multi-source corroboration is a quality heuristic, not a citation-integrity
+# failure. It still triggers a repair turn, but if the writer cannot satisfy it
+# the report is published with a limited-evidence warning instead of being
+# thrown away.
+_SOFT_AFTER_REPAIR = frozenset({"multi_source_required"})
 
 # Models occasionally typeset citations with full-width or CJK brackets, e.g.
 # 【ev_1a2b3c4d】. Those are visually identical to [ev_1a2b3c4d] and pass a human
@@ -179,10 +207,10 @@ REPAIR_PROMPT = """Your draft failed citation checks:
 Return the corrected draft as markdown only, no fences. Change only what is
 needed: add ids to every uncited paragraph; rewrite any markdown table or
 bullet list as cited prose paragraphs; for a multi_source_required claim, cite
-ids from two different source domains or narrow/hedge it as resting on one
-source. If no evidence supports a point, delete it or move it to Limitations.
-Remove ids that are not in the evidence list, and delete any URL from the prose.
-Keep the structure."""
+ids from two different source domains or explicitly attribute/narrow it as
+resting on one source. If no evidence supports a point, delete it or move it to
+Limitations. Remove ids that are not in the evidence list, and delete any URL
+from the prose. Keep the structure."""
 
 
 class WriterError(RuntimeError):
@@ -483,7 +511,11 @@ def check_draft(
                     continue
                 for sentence in _SENTENCE_SPLIT.split(text):
                     kinds = _claim_kinds(sentence)
-                    if not kinds or _SINGLE_SOURCE_HEDGE.search(sentence):
+                    if (
+                        not kinds
+                        or _SINGLE_SOURCE_HEDGE.search(sentence)
+                        or _ATTRIBUTED_OR_SPECULATIVE.search(sentence)
+                    ):
                         continue
                     cited = [
                         evidence_id
@@ -787,6 +819,16 @@ class ReportWriter:
                 severity="warning",
             )
         ] if unused else []
+        downgraded = [
+            Problem(p.code, p.detail, severity="warning")
+            for p in problems
+            if p.severity == "error" and p.code in _SOFT_AFTER_REPAIR
+        ]
+        errors = [
+            p
+            for p in problems
+            if p.severity == "error" and p.code not in _SOFT_AFTER_REPAIR
+        ]
 
         numbered, url_order, id_number = renumber(body, store)
         numbered = _collapse_brackets(numbered)
@@ -802,9 +844,13 @@ class ReportWriter:
         return Report(
             markdown=markdown,
             body=body,
-            errors=[p for p in problems if p.severity == "error"],
+            errors=errors,
             initial_errors=initial_errors,
-            warnings=warnings + [p for p in problems if p.severity == "warning"],
+            warnings=(
+                warnings
+                + [p for p in problems if p.severity == "warning"]
+                + downgraded
+            ),
             cited_ids=cited,
             unused_ids=unused,
             usage=usage,

@@ -19,7 +19,7 @@ from research_agent.subagent import (
     SubAgentResult,
 )
 from research_agent.verify import Contradiction, VerificationReport
-from research_agent.writer import Report
+from research_agent.writer import Problem, Report
 
 
 class BoomClient:
@@ -355,6 +355,46 @@ def test_pipeline_surfaces_a_limited_quality_note(monkeypatch):
     assert result.report is not None
     assert "Evidence quality: limited evidence" in result.report.markdown
     assert any(w.code == "limited_evidence" for w in result.report.warnings)
+
+
+def test_pipeline_labels_unresolved_multi_source_as_limited(monkeypatch):
+    fake_stages(monkeypatch)
+
+    class SingleSourceWriter(FakeWriter):
+        async def write(self, *, question, plan, store, gaps, conflicts=()):
+            report = await super().write(
+                question=question,
+                plan=plan,
+                store=store,
+                gaps=gaps,
+                conflicts=conflicts,
+            )
+            report.warnings.append(
+                Problem(
+                    "multi_source_required",
+                    "comparative claim cites 1 independent source domain(s)",
+                    severity="warning",
+                )
+            )
+            return report
+
+    monkeypatch.setattr(pipeline_module, "ReportWriter", SingleSourceWriter)
+    pipeline = ResearchPipeline(
+        BoomClient(), tools=[], config=PipelineConfig(verify=False)
+    )
+
+    result = asyncio.run(
+        pipeline.run("Will a single-source claim still publish as limited?")
+    )
+
+    assert result.ok is True
+    assert result.quality is not None and result.quality.status == "limited"
+    assert any(
+        "still cite only one source after repair" in note
+        for note in result.quality.notes
+    )
+    assert result.report is not None
+    assert "Evidence quality: limited evidence" in result.report.markdown
 
 
 def test_null_cache_never_stores_anything():
