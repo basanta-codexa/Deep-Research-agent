@@ -136,6 +136,19 @@ def test_quality_marks_limited_for_unresolved_single_source_claims():
     assert "still cite only one source after repair" in text
 
 
+def test_quality_marks_limited_when_uncited_paragraphs_were_removed():
+    store, a, b, d, _ = make_store()
+    report = make_report([a.id, b.id, d.id])
+
+    quality = assess_quality(report, store, plan=make_plan(), removed_uncited=1)
+
+    assert quality.status == "limited"
+    assert quality.ok is True
+    assert "uncited paragraph(s) were removed after repair" in " ".join(
+        quality.notes
+    )
+
+
 def test_quality_limited_note_is_inserted_before_references():
     assessment = QualityAssessment(
         status="limited", notes=["1 cited claim(s) are marked low confidence"]

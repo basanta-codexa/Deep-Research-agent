@@ -9,15 +9,18 @@ invent one, and no amount of prompting would make that checkable. If it can only
 type an id, then every citation resolves to a record whose quote was already
 verified against a cached page. The citation graph becomes closed.
 
-Three checks run on every draft:
+Checks run on every draft:
 
-  unknown_citation   an id that is not in the citable set
-  uncited_paragraph  a factual paragraph with no id at all
-  raw_url            a URL in the prose (references are generated, not written)
+  unknown_citation      an id that is not in the citable set
+  uncited_paragraph     a factual paragraph with no id at all
+  raw_url               a URL in the prose (references are generated, not written)
+  multi_source_required an important claim cites only one source domain
 
-Failing drafts get one repair turn with the exact problem list. If they still
-fail, the report is marked not-ok and the CLI refuses to publish it. Fail closed:
-a report with a dangling citation is worse than no report.
+Failing drafts get one repair turn with the exact problem list. Citation
+integrity errors (unknown ids, raw URLs, empty drafts) still fail closed. If a
+paragraph remains uncited after repair it is dropped, and an unresolved
+multi-source finding becomes a warning; both are surfaced by the quality gate
+as limited evidence instead of throwing away every other verified section.
 """
 
 from __future__ import annotations
@@ -421,6 +424,66 @@ def _iter_blocks(body: str) -> list[tuple[str, str]]:
     return blocks
 
 
+def _remove_uncited_paragraphs(body: str) -> tuple[str, list[str]]:
+    """Drop prose blocks that still have no citation after the repair attempt.
+
+    Keeping an invented or uncited paragraph would violate the citation graph;
+    failing the whole run throws away every other verified section. Removing
+    the offending block is the only option that preserves the invariant, and
+    the caller records a warning so the report is explicitly labelled limited.
+    Limitations are left alone because they are meta-commentary, not factual
+    claims.
+    """
+    kept: list[str] = []
+    removed: list[str] = []
+    section = ""
+    block: list[str] = []
+    in_fence = False
+
+    def flush() -> None:
+        if not block:
+            return
+        text = " ".join(line.strip() for line in block)
+        if (
+            not section.lower().startswith("limitation")
+            and len(text) >= 40
+            and not ID_RE.search(text)
+        ):
+            removed.append(text)
+        else:
+            kept.extend(block)
+        block.clear()
+
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            flush()
+            in_fence = not in_fence
+            kept.append(line)
+            continue
+        if in_fence:
+            kept.append(line)
+            continue
+        if stripped.startswith("## "):
+            flush()
+            section = stripped[3:].strip()
+            kept.append(line)
+        elif stripped.startswith("# "):
+            flush()
+            section = ""
+            kept.append(line)
+        elif not stripped:
+            flush()
+            kept.append(line)
+        else:
+            block.append(line)
+    flush()
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    if cleaned:
+        cleaned += "\n"
+    return cleaned, removed
+
+
 def check_draft(
     body: str,
     allowed: set[str],
@@ -810,6 +873,11 @@ class ReportWriter:
                     )
                 repaired = True
 
+        removed_uncited: list[str] = []
+        if any(p.code == "uncited_paragraph" for p in problems):
+            body, removed_uncited = _remove_uncited_paragraphs(body)
+            problems = check_draft(body, allowed, source_by_id=source_by_id)
+
         cited = extract_ids(body)
         unused = [item.id for item in items if item.id not in cited]
         warnings = [
@@ -819,6 +887,14 @@ class ReportWriter:
                 severity="warning",
             )
         ] if unused else []
+        warnings.extend(
+            Problem(
+                "uncited_paragraph_removed",
+                f"removed an uncited paragraph after repair: \"{text[:90]}...\"",
+                severity="warning",
+            )
+            for text in removed_uncited
+        )
         downgraded = [
             Problem(p.code, p.detail, severity="warning")
             for p in problems

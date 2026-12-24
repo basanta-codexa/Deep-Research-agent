@@ -85,6 +85,7 @@ def assess_quality(
     plan: Plan | None = None,
     conflicts: int = 0,
     unresolved_multi_source: int = 0,
+    removed_uncited: int = 0,
     min_sources: int = 2,
     min_cited_claims: int = 3,
     min_citable_claims: int = 3,
@@ -202,6 +203,10 @@ def assess_quality(
         assessment.notes.append(
             f"{unresolved_multi_source} important claim(s) still cite only "
             "one source after repair"
+        )
+    if removed_uncited:
+        assessment.notes.append(
+            f"{removed_uncited} uncited paragraph(s) were removed after repair"
         )
     if assessment.aggregator_sources:
         assessment.notes.append(

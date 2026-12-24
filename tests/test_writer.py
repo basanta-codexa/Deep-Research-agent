@@ -546,6 +546,43 @@ def test_unresolved_multi_source_becomes_a_warning_not_a_failed_report():
     assert "Caching leads to faster responses" in warning.detail
 
 
+def test_writer_drops_an_uncited_paragraph_after_failed_repair():
+    store, one, two = make_store()
+    draft = f"""# Which clock?
+
+## Summary
+Artificial intelligence has made notable progress in software engineering and will keep changing how teams build systems.
+
+time.time() is wall-clock time [{one.id}].
+
+## Why it is a poor clock
+The clock can move when it is adjusted [{two.id}].
+
+## What to use instead
+time.perf_counter() is monotonic and high resolution [{one.id}].
+
+## Limitations
+- Two standard-library pages only.
+"""
+    client = FakeClient([draft, draft])
+
+    report = asyncio.run(
+        ReportWriter(client).write(question="Which clock?", store=store)
+    )
+
+    assert report.ok is True
+    assert report.repaired is True
+    assert client.calls == 2
+    assert "Artificial intelligence" not in report.body
+    assert "Artificial intelligence" not in report.markdown
+    assert report.cited_ids == [one.id, two.id]
+    warning = next(
+        p for p in report.warnings if p.code == "uncited_paragraph_removed"
+    )
+    assert warning.severity == "warning"
+    assert "Artificial intelligence" in warning.detail
+
+
 def test_writer_surfaces_conflicts_in_the_user_message():
     store, one, two = make_two_domain_store()
     summary = f"The documented function returns a list in version 3.12 [{one.id}]."

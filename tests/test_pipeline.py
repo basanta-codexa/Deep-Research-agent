@@ -397,6 +397,46 @@ def test_pipeline_labels_unresolved_multi_source_as_limited(monkeypatch):
     assert "Evidence quality: limited evidence" in result.report.markdown
 
 
+def test_pipeline_labels_removed_uncited_paragraph_as_limited(monkeypatch):
+    fake_stages(monkeypatch)
+
+    class CleanedWriter(FakeWriter):
+        async def write(self, *, question, plan, store, gaps, conflicts=()):
+            report = await super().write(
+                question=question,
+                plan=plan,
+                store=store,
+                gaps=gaps,
+                conflicts=conflicts,
+            )
+            report.warnings.append(
+                Problem(
+                    "uncited_paragraph_removed",
+                    "removed an uncited paragraph after repair",
+                    severity="warning",
+                )
+            )
+            return report
+
+    monkeypatch.setattr(pipeline_module, "ReportWriter", CleanedWriter)
+    pipeline = ResearchPipeline(
+        BoomClient(), tools=[], config=PipelineConfig(verify=False)
+    )
+
+    result = asyncio.run(
+        pipeline.run("Will a cleaned draft publish as limited evidence?")
+    )
+
+    assert result.ok is True
+    assert result.quality is not None and result.quality.status == "limited"
+    assert any(
+        "uncited paragraph(s) were removed after repair" in note
+        for note in result.quality.notes
+    )
+    assert result.report is not None
+    assert "Evidence quality: limited evidence" in result.report.markdown
+
+
 def test_null_cache_never_stores_anything():
     async def check() -> None:
         cache = NullCache()

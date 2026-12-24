@@ -341,6 +341,11 @@ class ResearchPipeline:
                 for warning in result.report.warnings
                 if warning.code == "multi_source_required"
             )
+            removed_uncited = sum(
+                1
+                for warning in result.report.warnings
+                if warning.code == "uncited_paragraph_removed"
+            )
             quality = assess_quality(
                 result.report,
                 result.store,
@@ -351,6 +356,7 @@ class ResearchPipeline:
                     else 0
                 ),
                 unresolved_multi_source=unresolved_multi_source,
+                removed_uncited=removed_uncited,
                 min_sources=cfg.quality_min_sources,
                 min_cited_claims=cfg.quality_min_cited_claims,
                 min_citable_claims=cfg.quality_min_citable_claims,

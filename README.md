@@ -23,12 +23,13 @@ paragraph cites stored evidence. Built without an agent framework.
    text. It must cite an allowed ID after every factual paragraph, and
    generalized, comparative, controversial, or causal claims need two
    independent source domains or an explicit single-source/attribution hedge.
-5. **Check.** The draft is rejected if it contains an unknown citation, an
-   uncited paragraph, or a raw URL. A failed draft gets one repair attempt; if it
-   still fails, the report is marked not-ok. A publication quality gate then
+5. **Check.** A draft with an unknown citation, an uncited paragraph, or a raw
+   URL gets one repair attempt. Unknown citations, raw URLs, and empty drafts
+   still fail closed. If a paragraph remains uncited after repair, it is removed
+   instead of discarding the whole report. A publication quality gate then
    blocks reports with too few sources, claims, or covered sub-questions; soft
-   findings, including an important claim still backed by one source after
-   repair, publish but are labelled as limited evidence.
+   findings, including an important claim backed by one source after repair or a
+   removed paragraph, publish but are labelled as limited evidence.
 
 The writer cannot invent a citation. Every ID it emits resolves to a record
 whose quote was found in the fetched page, and in a full pipeline run only
@@ -283,7 +284,7 @@ python -m ruff check .
 python -m pytest
 ```
 
-The suite has 285 tests and runs without an API key or network access. Model
+The suite has 288 tests and runs without an API key or network access. Model
 calls are replaced by scripted fake clients. CI runs the same lint and test
 commands on Python 3.11 and 3.12 for every push and pull request.
 
