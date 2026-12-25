@@ -97,6 +97,10 @@ do not leave adapters.
 - `Message` roles are `system`, `user`, `assistant`, and `tool`; tool results
   carry `tool_call_id` and `tool_name`.
 - `ToolCall.arguments` is already-parsed JSON (a dict).
+- `ToolCall.extra_content` is opaque provider continuation metadata (for example
+  Gemini `thought_signature`). The agent loop carries it untouched; the
+  OpenAI-compatible adapter preserves it on tool-call turns so providers that
+  require signed tool calls do not fail with HTTP 400.
 - `Usage` adds prompt, completion, total tokens, and cost.
 - `LLMResponse` carries the assistant `message`, the resolved `model`, `usage`,
   `finish_reason`, `latency_ms`, optional raw payload, and a `truncated` property

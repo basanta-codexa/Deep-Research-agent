@@ -218,6 +218,122 @@ def test_openai_unparseable_tool_arguments_are_redacted(monkeypatch):
     assert "*" * len(secret) in str(error)
 
 
+def test_openai_compat_parses_and_echoes_tool_call_extra_content(monkeypatch):
+    captured: dict = {}
+    thought_signature = {"google": {"thought_signature": "opaque-sig-123"}}
+
+    async def fake_post(http, path, payload, *, max_retries, headers=None):
+        captured.update(payload)
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_gemini_1",
+                                "type": "function",
+                                "extra_content": thought_signature,
+                                "function": {
+                                    "name": "ping",
+                                    "arguments": '{"value": "hello"}',
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 3,
+                "completion_tokens": 2,
+                "total_tokens": 5,
+            },
+        }
+
+    monkeypatch.setattr("research_agent.llm.openai_compat.post_json", fake_post)
+    client = OpenAICompatClient(
+        model="gemini-3.5-flash-lite",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        api_key="test-key",
+        name="openai",
+    )
+
+    async def call():
+        try:
+            response = await client.chat([Message.user("call ping")])
+            assert response.message.tool_calls[0].extra_content == thought_signature
+            history = [
+                Message.user("call ping"),
+                response.message,
+                Message.tool_result("call_gemini_1", "ping", "pong hello"),
+            ]
+            await client.chat(history)
+        finally:
+            await client.aclose()
+
+    asyncio.run(call())
+
+    wire_calls = captured["messages"][1]["tool_calls"]
+    assert wire_calls[0]["extra_content"] == thought_signature
+    assert captured["messages"][1]["tool_calls"][0]["function"] == {
+        "name": "ping",
+        "arguments": '{"value": "hello"}',
+    }
+
+
+def test_openai_compat_omits_extra_content_when_absent_or_invalid(monkeypatch):
+    captured: dict = {}
+
+    async def fake_post(http, path, payload, *, max_retries, headers=None):
+        captured.update(payload)
+        return _reply()
+
+    monkeypatch.setattr("research_agent.llm.openai_compat.post_json", fake_post)
+    client = OpenAICompatClient(
+        model="gpt-4.1-mini",
+        base_url="https://api.openai.com/v1",
+        api_key="test-key",
+        name="openai",
+    )
+    malformed = {
+        "choices": [
+            {
+                "message": {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "function": {"name": "ping", "arguments": "{}"},
+                            "extra_content": "not-a-dict",
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ]
+    }
+
+    async def call():
+        try:
+            parsed = client._parse(malformed, 1.0)
+            assert parsed.message.tool_calls[0].extra_content is None
+            await client.chat(
+                [
+                    Message.user("hi"),
+                    parsed.message,
+                    Message.tool_result("call_1", "ping", "pong"),
+                ]
+            )
+        finally:
+            await client.aclose()
+
+    asyncio.run(call())
+
+    wire_call = captured["messages"][1]["tool_calls"][0]
+    assert "extra_content" not in wire_call
+
+
 def test_ollama_unparseable_tool_arguments_are_redacted():
     secret = "sk-ollamaargs123456"
     client = OllamaClient(model="qwen3.5:4b")

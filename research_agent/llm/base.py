@@ -27,6 +27,10 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    # Opaque provider continuation metadata (for example Gemini thought
+    # signatures). The agent loop carries it untouched; adapters decide how to
+    # send it back.
+    extra_content: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)

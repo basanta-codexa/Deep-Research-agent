@@ -119,8 +119,9 @@ class OpenAICompatClient(LLMClient):
         wire: dict[str, Any] = {"role": m.role, "content": m.content}
         if m.tool_calls:
             wire["content"] = m.content or None
-            wire["tool_calls"] = [
-                {
+            tool_calls = []
+            for tc in m.tool_calls:
+                item = {
                     "id": tc.id,
                     "type": "function",
                     "function": {
@@ -131,8 +132,13 @@ class OpenAICompatClient(LLMClient):
                         "arguments": json.dumps(tc.arguments),
                     },
                 }
-                for tc in m.tool_calls
-            ]
+                if tc.extra_content:
+                    # Gemini requires its thought_signature echoed back on
+                    # function-call turns; OpenAI-compatible APIs may attach
+                    # other provider metadata here.
+                    item["extra_content"] = tc.extra_content
+                tool_calls.append(item)
+            wire["tool_calls"] = tool_calls
         return wire
 
     def _parse(self, data: dict[str, Any], latency_ms: float) -> LLMResponse:
@@ -159,11 +165,15 @@ class OpenAICompatClient(LLMClient):
                     ) from exc
             if not isinstance(raw_args, dict):
                 raw_args = {}
+            extra_content = tc.get("extra_content")
+            if not isinstance(extra_content, dict):
+                extra_content = None
             tool_calls.append(
                 ToolCall(
                     id=tc.get("id") or f"call_{i}",
                     name=fn.get("name", ""),
                     arguments=raw_args,
+                    extra_content=extra_content,
                 )
             )
 
