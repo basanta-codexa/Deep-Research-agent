@@ -20,6 +20,7 @@ from typing import Any
 
 from research_agent.evidence import Evidence, EvidenceStore, locate_quote
 from research_agent.pipeline import PipelineResult
+from research_agent.redaction import redact_value
 from research_agent.writer import domain, renumber
 
 from .render import render_markdown
@@ -89,7 +90,7 @@ def build_payload(result: PipelineResult) -> dict[str, Any]:
     stats = store.stats()
     quality = result.quality.to_dict() if result.quality is not None else None
 
-    return {
+    return redact_value({
         "question": result.question,
         "html": render_markdown(markdown),
         "markdown": markdown,
@@ -135,7 +136,7 @@ def build_payload(result: PipelineResult) -> dict[str, Any]:
             else "",
             "trace_id": result.trace.trace_id if result.trace is not None else "",
         },
-    }
+    })
 
 
 def _first_title(store: EvidenceStore, url: str) -> str:
@@ -145,32 +146,44 @@ def _first_title(store: EvidenceStore, url: str) -> str:
     return ""
 
 
+def _valid_stored_span(
+    text: str, start: int | None, end: int | None, quote: str
+) -> tuple[int, int] | None:
+    """Return the stored span only when it is in bounds and still matches."""
+    if not isinstance(start, int) or not isinstance(end, int):
+        return None
+    if start < 0 or end > len(text) or end <= start:
+        return None
+    snippet = text[start:end]
+    if snippet == quote:
+        return start, end
+    if " ".join(snippet.split()) == " ".join(quote.split()):
+        return start, end
+    return None
+
+
 def _passage(item: Evidence, number: int, text: str) -> dict[str, Any]:
-    start, end = item.span_start, item.span_end
-
-    # Belt and braces: if a stored span is missing (older artifact, edited
-    # source), or no longer lines up with the quote, locate it again. Spans are
-    # computed against the longest text registered for a URL; if a later fetch
-    # replaced that text, the old offsets would silently point at the wrong
-    # characters. Re-checking is cheap and keeps the highlight honest.
-    if text and start is not None and end is not None:
-        snippet = text[max(0, start) : max(0, end)]
-        if snippet != item.quote and " ".join(snippet.split()) != " ".join(item.quote.split()):
-            located = locate_quote(text, item.quote)
-            if located.ok:
-                start, end = located.start, located.end
-    if (start is None or end is None) and text:
-        located = locate_quote(text, item.quote)
-        if located.ok:
-            start, end = located.start, located.end
-
-    if text and start is not None and end is not None:
-        start = max(0, min(start, len(text)))
-        end = max(start, min(end, len(text)))
-
+    # Belt and braces: if a stored span is missing, out of range, or no longer
+    # lines up with the quote, locate it again. Spans are computed against the
+    # longest text registered for a URL; if a later fetch replaced that text,
+    # the old offsets would silently point at the wrong characters. An invalid
+    # span is never clamped into a fabricated range: if the quote cannot be
+    # found, the passage is sent without a highlight instead.
     span = None
-    if start is not None and end is not None:
-        span = {"start": start, "end": end, "length": end - start}
+    if text:
+        stored = _valid_stored_span(
+            text, item.span_start, item.span_end, item.quote
+        )
+        if stored is not None:
+            start, end = stored
+        else:
+            located = locate_quote(text, item.quote)
+            if located.ok and located.start is not None and located.end is not None:
+                start, end = located.start, located.end
+            else:
+                start = end = None
+        if start is not None and end is not None:
+            span = {"start": start, "end": end, "length": end - start}
 
     return {
         "id": item.id,

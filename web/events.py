@@ -31,6 +31,7 @@ import time
 from typing import Any, AsyncIterator
 
 from research_agent.pipeline import ResearchPipeline
+from research_agent.redaction import redact_text, redact_value
 from research_agent.tracing import Span, Tracer
 
 from .payload import build_payload
@@ -40,26 +41,27 @@ log = logging.getLogger("web.events")
 
 
 def sse(payload: dict[str, Any]) -> str:
+    safe = redact_value(payload)
     return (
-        f"event: {payload['type']}\n"
-        f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+        f"event: {safe['type']}\n"
+        f"data: {json.dumps(safe, ensure_ascii=False, default=str)}\n\n"
     )
 
 
 def span_payload(item: Span, phase: str) -> dict[str, Any]:
-    attributes = json.loads(json.dumps(item.attributes, default=str))
+    attributes = redact_value(json.loads(json.dumps(item.attributes, default=str)))
     return {
         "type": "span",
         "id": item.id,
         "parent_id": item.parent_id,
-        "name": item.name[:90],
+        "name": redact_text(item.name)[:90],
         "kind": item.kind,
         "phase": phase,
         "start_ms": round(item.start_ms, 1),
         "duration_ms": round(item.duration_ms, 1) if phase == "end" else None,
         "status": item.status,
-        "error": item.error,
-        "model": item.model,
+        "error": redact_text(item.error) if item.error else item.error,
+        "model": redact_text(item.model),
         "tokens": item.usage.total_tokens if phase == "end" else 0,
         "attributes": attributes,
     }
@@ -78,9 +80,11 @@ async def stream_run(
         # event loop, sometimes on several sub-agent tasks at once.
         queue.put_nowait(("span", span_payload(item, phase)))
 
-    tracer = Tracer(question[:120], listeners=[listener])
+    tracer = Tracer(redact_text(question)[:120], listeners=[listener])
     started = time.perf_counter()
-    log.info("run start trace=%s question=%r", tracer.trace_id, question)
+    log.info(
+        "run start trace=%s question=%r", tracer.trace_id, redact_text(question)
+    )
 
     async def execute() -> None:
         try:
@@ -134,7 +138,9 @@ async def stream_run(
                 yield sse(
                     {
                         "type": "error",
-                        "message": f"{type(payload).__name__}: {payload}",
+                        "message": redact_text(
+                            f"{type(payload).__name__}: {payload}"
+                        ),
                         "trace": tracer.summary(),
                     }
                 )
@@ -178,18 +184,22 @@ async def stream_run(
             message = result.error
         else:
             message = "no report produced"
+        message = redact_text(message)
+        stage_errors = (
+            redact_value(result.stage_errors) if result is not None else {}
+        )
         log.warning(
             "run failed trace=%s elapsed=%.0fs error=%s stage_errors=%s",
             tracer.trace_id,
             time.perf_counter() - started,
             message,
-            result.stage_errors if result is not None else {},
+            stage_errors,
         )
         yield sse(
             {
                 "type": "error",
                 "message": message,
-                "stage_errors": result.stage_errors if result is not None else {},
+                "stage_errors": stage_errors,
                 "trace": tracer.summary(),
             }
         )
@@ -200,7 +210,10 @@ async def stream_run(
         payload = build_payload(result)
     except Exception as exc:
         yield sse(
-            {"type": "error", "message": f"could not build report: {exc}"}
+            {
+                "type": "error",
+                "message": redact_text(f"could not build report: {exc}"),
+            }
         )
         yield sse({"type": "done", "ok": False})
         return

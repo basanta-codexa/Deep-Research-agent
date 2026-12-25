@@ -187,3 +187,139 @@ def test_span_payload_keeps_tool_args(phase: str):
             pass
     payload = span_payload(tracer.spans[0], phase)
     assert json.loads(payload["attributes"]["args"])["query"] == "gil"
+
+
+# --------------------------------------------------------------------------- #
+# Phase 1 redaction and wire safety
+# --------------------------------------------------------------------------- #
+def test_sse_redacts_secrets_in_the_payload():
+    secret = "sk-eventssse123456"
+    frame = sse(
+        {
+            "type": "error",
+            "message": f"Authorization: Bearer {secret}",
+            "payload": {"api_key": secret, "nested": [f"token={secret}"]},
+        }
+    )
+
+    assert secret not in frame
+    assert "*" * len(secret) in frame
+    assert frame.startswith("event: error\n")
+
+
+def test_span_payload_redacts_name_model_error_and_attributes():
+    secret = "sk-eventsspan123456"
+    tracer = Tracer("test")
+    with tracer.activate():
+        with tracer.span(
+            f"tool {secret}",
+            kind="tool",
+            model=f"model {secret}",
+            args=f'{{"api_key": "{secret}"}}',
+        ) as item:
+            item.attributes["authorization"] = f"Bearer {secret}"
+            item.attributes["nested"] = {"token": secret}
+
+    item.error = f"RuntimeError: api_key={secret}"
+    start = span_payload(item, "start")
+    end = span_payload(item, "end")
+    rendered = json.dumps([start, end])
+
+    assert secret not in rendered
+    assert "*" * len(secret) in rendered
+    assert start["name"].startswith("tool ")
+    assert end["error"].startswith("RuntimeError:")
+
+
+def test_stream_run_redacts_the_question_in_events_logs_and_trace_name(caplog):
+    secret = "sk-eventsquestion123456"
+    question = f"Use Authorization: Bearer {secret} when asking. " + "more words " * 30
+    captured: dict[str, Tracer] = {}
+
+    class Capturing(FakePipeline):
+        async def run(self, question: str, *, tracer: Tracer | None = None, **_: Any):
+            assert tracer is not None
+            captured["tracer"] = tracer
+            return await super().run(question, tracer=tracer)
+
+    async def scenario():
+        return [frame async for frame in stream_run(Capturing(), question, timeout=5.0)]
+
+    with caplog.at_level("INFO", logger="web.events"):
+        frames = asyncio.run(scenario())
+
+    events = parse(frames)
+    start = events[0][1]
+    assert start is not None
+    assert "question" in start
+    assert secret not in start["question"]
+    assert "*" * len(secret) in start["question"]
+
+    tracer = captured["tracer"]
+    assert secret not in tracer.name
+    assert len(tracer.name) <= 120
+    assert secret not in json.dumps(tracer.to_dict())
+
+    for frame in frames:
+        assert secret not in frame
+    for record in caplog.records:
+        assert secret not in record.getMessage()
+        assert secret not in str(record.args)
+
+
+def test_stream_run_redacts_span_failures_and_runner_exceptions(caplog):
+    secret = "sk-eventsspanfail123456"
+
+    class FailingSpanPipeline(FakePipeline):
+        async def run(self, question: str, *, tracer: Tracer | None = None, **_: Any):
+            assert tracer is not None
+            with tracer.activate():
+                with tracer.span(
+                    f"tool {secret}",
+                    kind="tool",
+                    model=f"model {secret}",
+                ) as item:
+                    item.attributes["api_key"] = secret
+                    raise RuntimeError(f"span failed api_key={secret}")
+
+    async def scenario():
+        return [
+            frame
+            async for frame in stream_run(
+                FailingSpanPipeline(), "Why did it fail?", timeout=5.0
+            )
+        ]
+
+    with caplog.at_level("INFO", logger="web.events"):
+        frames = asyncio.run(scenario())
+    events = parse(frames)
+    error = next(payload for event, payload in events if event == "error")
+
+    assert secret not in json.dumps(events)
+    assert "*" * len(secret) in error["message"]
+    assert events[-1][1] == {"type": "done", "ok": False}
+    for record in caplog.records:
+        assert secret not in record.getMessage()
+        assert secret not in str(record.args)
+
+
+def test_stream_run_redacts_failed_report_stage_errors_and_logs(caplog):
+    secret = "sk-eventsstage123456"
+    result = PipelineResult(
+        question="What is the GIL?",
+        error=f"planner failed with api_key={secret}",
+        stage_errors={"verify": f"Authorization: Bearer {secret}"},
+    )
+
+    with caplog.at_level("INFO", logger="web.events"):
+        frames = asyncio.run(collect(FakePipeline(result)))
+    events = parse(frames)
+    error = next(payload for event, payload in events if event == "error")
+
+    assert "report" not in [event for event, _ in events]
+    assert secret not in json.dumps(events)
+    assert "*" * len(secret) in error["message"]
+    assert secret not in json.dumps(error["stage_errors"])
+    for record in caplog.records:
+        assert secret not in record.getMessage()
+        assert secret not in str(record.args)

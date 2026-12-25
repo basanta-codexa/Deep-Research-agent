@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from research_agent.config import load_dotenv
+from research_agent.redaction import register_secret
 
 DEFAULT_RATE_LIMIT = 5
 DEFAULT_RATE_WINDOW_S = 60.0
@@ -69,6 +70,7 @@ def load_web_security() -> WebSecurityConfig:
     load_dotenv()
     raw_token = os.getenv("RA_WEB_TOKEN")
     token = raw_token.strip() if raw_token and raw_token.strip() else None
+    register_secret(token)
     return WebSecurityConfig(
         token=token,
         rate_limit=_env_positive_int("RA_WEB_RATE_LIMIT", DEFAULT_RATE_LIMIT),

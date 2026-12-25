@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from research_agent.evidence import EvidenceStore
 from research_agent.pipeline import PipelineResult
 from research_agent.quality import QualityAssessment
@@ -74,6 +78,97 @@ def test_missing_stored_span_is_relocated_from_the_quote():
     assert passage["span"] is not None
     text = payload["sources"][0]["text"]
     assert text[passage["span"]["start"] : passage["span"]["end"]] == QUOTE
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (-1, 10),
+        (0, len(TEXT) + 50),
+        (10, 10),
+        (30, 5),
+        (None, 10),
+        (0, None),
+        ("0", 10),
+    ],
+)
+def test_invalid_stored_spans_are_relocated_never_clamped(start, end):
+    result, item = _result()
+    item.span_start = start
+    item.span_end = end
+
+    payload = build_payload(result)
+    passage = payload["sources"][0]["passages"][0]
+    text = payload["sources"][0]["text"]
+    expected_start = TEXT.index(QUOTE)
+
+    assert passage["span"] == {
+        "start": expected_start,
+        "end": expected_start + len(QUOTE),
+        "length": len(QUOTE),
+    }
+    assert text[passage["span"]["start"] : passage["span"]["end"]] == QUOTE
+
+
+def test_in_bounds_stale_span_with_wrong_text_is_relocated():
+    result, _ = _result()
+    result.store.register_source(URL, "prefix text. " + TEXT)
+    item = result.store.items[0]
+    item.span_start = 0
+    item.span_end = 12
+
+    payload = build_payload(result)
+    source = payload["sources"][0]
+    passage = source["passages"][0]
+
+    assert passage["span"]["start"] == source["text"].index(QUOTE)
+    assert source["text"][passage["span"]["start"] : passage["span"]["end"]] == QUOTE
+
+
+@pytest.mark.parametrize("stored", [(0, len(TEXT)), (-5, -1), (None, None)])
+def test_unlocatable_quote_has_no_span_instead_of_a_fabricated_highlight(stored):
+    result, item = _result()
+    item.quote = "This sentence is nowhere in the fetched source text."
+    item.span_start, item.span_end = stored
+
+    payload = build_payload(result)
+    passage = payload["sources"][0]["passages"][0]
+
+    assert passage["span"] is None
+    assert passage["quote"] == item.quote
+
+
+def test_secret_redaction_preserves_text_length_and_span_offsets():
+    secret = "sk-payloadleak987654"
+    quote = f"Send Authorization: Bearer {secret} to the endpoint."
+    text = f"Intro api_key={secret}. {quote} Closing words."
+
+    store = EvidenceStore()
+    store.register_source(URL, text, "Python Glossary")
+    item = store.add(claim=f"Using {secret} works.", quote=quote, url=URL)
+    assert item is not None
+    item.support = "supported"
+    body = f"The page shows the header [{item.id}]."
+    report = Report(
+        markdown=f"# Header\n\n{body}\n",
+        body=body,
+        cited_ids=[item.id],
+        word_count=4,
+    )
+    payload = build_payload(PipelineResult(question=f"Does {secret} work?", store=store, report=report))
+
+    rendered = json.dumps(payload)
+    source = payload["sources"][0]
+    span = source["passages"][0]["span"]
+
+    assert secret not in rendered
+    assert len(source["text"]) == len(text)
+    assert span["start"] == item.span_start
+    assert span["end"] == item.span_end
+    snippet = source["text"][span["start"] : span["end"]]
+    assert len(snippet) == len(quote)
+    assert secret not in snippet
+    assert "*" * len(secret) in snippet
 
 
 def test_only_cited_sources_are_sent():
