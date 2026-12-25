@@ -131,7 +131,7 @@ CLI / evals
 
 ## LLM provider capabilities (actual code)
 
-| Capability | Ollama (`provider="ollama"`) | OpenAI-compatible (`groq`, `openai`, `openrouter`) |
+| Capability | Ollama (`provider="ollama"`) | OpenAI-compatible (`groq`, `openai`, `openrouter`, `gemini`) |
 | --- | --- | --- |
 | Chat | Yes, `POST /api/chat`, non-streaming (`stream: false`). | Yes, `POST /chat/completions`, non-streaming (`stream: false`). |
 | Tool calls | Yes; arguments normalized to dict; Ollama calls without ids get generated ids. | Yes; `tools` + `tool_choice: auto`; JSON-string arguments parsed to dict; malformed arguments raise `LLMError`. |
@@ -151,9 +151,9 @@ Shared retry details in `llm/transport.py`:
 - Other 4xx statuses and 2xx payloads with `error` are permanent. Exceptions include up to 300/500 characters of provider response text.
 - `structured.complete_json` tries plain JSON parsing, plain with a stricter instruction, then provider JSON mode, accumulating usage across attempts. Exceptions from provider calls are recorded and the next rung runs.
 
-Configured providers are only `ollama`, `groq`, `openai`, and `openrouter`. Gemini, Tavily, Firecrawl, and Exa keys may exist in a local `.env` but no adapters read them yet. Search is only DuckDuckGo.
+Configured providers are `ollama`, `groq`, `openai`, `openrouter`, and `gemini`. Gemini uses Google's OpenAI-compatible endpoint via the shared `OpenAICompatClient`, with default model `gemini-3.5-flash-lite` and `GEMINI_API_KEY`; Tavily, Firecrawl, and Exa keys may exist in a local `.env` but no adapters read them yet. Search is only DuckDuckGo.
 
-Pricing in `research_agent/pricing.py`: Ollama and Groq are treated as `$0` (free-tier assumption), OpenRouter has entries for two `gpt-oss` models, OpenAI has example entries for `gpt-4o-mini` and `gpt-4o`. Unknown models return `None`; the tracer records them as unpriced rather than free, and a configured cost cap fails closed when a model is unpriced. `RA_PRICE_INPUT` and `RA_PRICE_OUTPUT` override the table only when both are valid numbers.
+Pricing in `research_agent/pricing.py`: Ollama, Groq, and Gemini are treated as `$0` (free-tier assumption), OpenRouter has entries for two `gpt-oss` models, OpenAI has example entries for `gpt-4o-mini` and `gpt-4o`. Unknown models return `None`; the tracer records them as unpriced rather than free, and a configured cost cap fails closed when a model is unpriced. `RA_PRICE_INPUT` and `RA_PRICE_OUTPUT` override the table only when both are valid numbers.
 
 ## Retrieval, fetch, cache, and SSRF controls
 
@@ -201,12 +201,12 @@ Precedence: real environment variables win over `.env` (`load_dotenv` only sets 
 
 | Variable | Default | Actual role |
 | --- | --- | --- |
-| `RA_PROVIDER` | `ollama` in code; `.env.example` sets `groq` | `ollama`, `groq`, `openai`, or `openrouter`. |
-| `RA_MODEL` | per provider (`qwen3.5:4b`, `openai/gpt-oss-120b`, `gpt-4.1-mini`, `openai/gpt-oss-20b`) | Generation model. |
-| `RA_JUDGE_MODEL` | per provider (`openai/gpt-oss-20b` for Groq/OpenRouter, `gpt-4.1-nano` for OpenAI, empty for Ollama) | Judge model; empty or equal to main model means use main model. |
+| `RA_PROVIDER` | `ollama` in code; `.env.example` sets `groq` | `ollama`, `groq`, `openai`, `openrouter`, or `gemini`. |
+| `RA_MODEL` | per provider (`qwen3.5:4b`, `openai/gpt-oss-120b`, `gpt-4.1-mini`, `openai/gpt-oss-20b`, `gemini-3.5-flash-lite`) | Generation model. |
+| `RA_JUDGE_MODEL` | per provider (`openai/gpt-oss-20b` for Groq/OpenRouter, `gpt-4.1-nano` for OpenAI, `gemini-3.5-flash-lite` for Gemini, empty for Ollama) | Judge model; empty or equal to main model means use main model. |
 | `RA_BASE_URL` | per provider default URL | Overrides adapter base URL. |
 | `RA_API_KEY` | none | Explicit key for any hosted provider; takes precedence over provider-specific keys. |
-| `GROQ_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | none | Provider-specific keys; lowercase aliases are also accepted in code. |
+| `GROQ_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY` | none | Provider-specific keys; lowercase aliases are also accepted in code. |
 | `RA_TEMPERATURE` | `0.2` | Stored in `Settings`; pipeline stages use their own fixed temperatures (planner/sub-agent 0.2, judge 0.0, writer 0.3). |
 | `RA_MAX_TOKENS` | unset | Stored in `Settings`; pipeline stages use their own caps (planner 1200, sub-agent 700/outputs, extractor 1200, judge 400, writer 1800 with growth). |
 | `RA_THINK` | `false` | Passed as Ollama `think` request field; not token streaming. |
@@ -234,7 +234,7 @@ Precedence: real environment variables win over `.env` (`load_dotenv` only sets 
 | Phase 3 retrieval providers | `SearchBackend` abstraction, cached search, DuckDuckGo, authority tiers. | Optional API providers, provider failover, query planning/ranking upgrades, academic discovery. |
 | Phase 4 fetch/documents | DNS-pinned SSRF guard, redirect and size limits, content-type filtering, extractor fallback, SQLite cache. | PDF/document support, richer normalization, additional security tests, source canonicalization. |
 | Phase 5 evidence/verification | Quote spans, dedupe, support judge, conflict scan, trust tiers, writer citation closure, quality gate, targeted rejudge. | Source independence modeling, richer verification conflict reporting, reconciliation of soft policies. |
-| Phase 6 providers/routing | Ollama + OpenAI-compatible adapters, judge-model routing, structured-output ladder, pricing/budget. | Gemini adapter, role-based routing beyond main/judge, streaming, provider capability metadata. |
+| Phase 6 providers/routing | Ollama + OpenAI-compatible adapters, Gemini through the OpenAI-compatible adapter, judge-model routing, structured-output ladder, pricing/budget. | Native Gemini SDK adapter, role-based routing beyond main/judge, streaming, provider capability metadata. |
 | Phase 7 reliability/lifecycle | Retries/backoff, tool timeout, web/eval timeouts, RunBudget, partial traces. | Capped Retry-After, durable run state/resume, total LLM call deadlines, idempotent job lifecycle, backpressure. |
 | Phase 8 security/privacy | SSRF pinning, auth fail-closed, rate/concurrency limits, safe HTML rendering, key presence masking. | Error-body/secret redaction, prompt-injection defenses, broader application hardening, security scans. |
 | Phase 9 observability | Span tree, JSON/HTML traces, SSE partial traces, cost/unpriced reporting, eval manifest. | Provider readiness checks, operational metrics/logging, run inspection endpoints, diagnostics beyond process liveness. |

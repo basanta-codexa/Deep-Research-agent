@@ -25,13 +25,15 @@ call `os.getenv` for generation settings.
   `judge_model=""`, `num_ctx=8192`, cache path `cache/agent.sqlite3`, cache TTL
   `86400`, retrieval timeout `20.0`.
 - Provider defaults are defined in `PROVIDER_DEFAULTS` for `ollama`, `groq`,
-  `openai`, and `openrouter`. `JUDGE_DEFAULTS` supplies the cheaper judge model
-  per provider; empty or equal to the main model means reuse the main client.
+  `openai`, `openrouter`, and `gemini`. `JUDGE_DEFAULTS` supplies the cheaper
+  judge model per provider; empty or equal to the main model means reuse the
+  main client.
   Unknown provider names fall back to the Ollama defaults in `Settings` and are
   rejected later by `create_client`.
 - API keys: `RA_API_KEY` wins over provider-specific `GROQ_API_KEY`,
-  `OPENAI_API_KEY`, and `OPENROUTER_API_KEY`. Lowercase aliases of the
-  provider-specific names are also accepted. Ollama has no key by default.
+  `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, and `GEMINI_API_KEY`. Lowercase aliases
+  of the provider-specific names are also accepted. Ollama has no key by
+  default.
 - Numeric parsing: invalid `RA_TEMPERATURE`, `RA_TIMEOUT`, `RA_MAX_TOKENS`,
   `RA_NUM_CTX`, or `RA_CACHE_TTL` raises `ValueError` naming the variable.
   Empty `RA_MAX_TOKENS` or `0` means unlimited (`None`). `RA_THINK` is true only

@@ -34,6 +34,10 @@ def test_model_specific_price_beats_the_provider_default():
     assert lookup("openai", "gpt-4o-mini") == Price(0.15, 0.60)
 
 
+def test_gemini_uses_free_tier_default_price():
+    assert lookup("gemini", "gemini-3.5-flash-lite") == Price(0.0, 0.0)
+
+
 def test_openrouter_models_have_explicit_prices():
     assert lookup("openrouter", "openai/gpt-oss-20b") == Price(0.03, 0.13)
     assert lookup("openrouter", "openai/gpt-oss-120b") == Price(0.013, 0.049)

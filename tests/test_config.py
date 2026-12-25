@@ -28,6 +28,8 @@ ENV_NAMES = (
     "openai_api_key",
     "OPENROUTER_API_KEY",
     "openrouter_api_key",
+    "GEMINI_API_KEY",
+    "gemini_api_key",
 )
 
 
@@ -49,6 +51,28 @@ def test_openrouter_provider_defaults():
     assert model == "openai/gpt-oss-20b"
     assert url == "https://openrouter.ai/api/v1"
     assert JUDGE_DEFAULTS["openrouter"] == "openai/gpt-oss-20b"
+
+
+def test_gemini_provider_defaults():
+    model, url = PROVIDER_DEFAULTS["gemini"]
+    assert model == "gemini-3.5-flash-lite"
+    assert url == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert JUDGE_DEFAULTS["gemini"] == "gemini-3.5-flash-lite"
+
+
+def test_gemini_key_is_resolved_from_env(monkeypatch):
+    monkeypatch.delenv("RA_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    assert Settings._resolve_api_key("gemini") == "test-key"
+
+
+def test_gemini_lowercase_key_is_resolved(monkeypatch):
+    monkeypatch.delenv("RA_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("gemini_api_key", "test-key")
+
+    assert Settings._resolve_api_key("gemini") == "test-key"
 
 
 def test_openrouter_key_is_resolved_from_env(monkeypatch):
@@ -145,6 +169,12 @@ def test_all_documented_environment_variables_are_read(monkeypatch):
             "http://localhost:11434",
             "",
         ),
+        (
+            "gemini",
+            "gemini-3.5-flash-lite",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-3.5-flash-lite",
+        ),
     ],
 )
 def test_provider_defaults_apply(monkeypatch, provider, model, base_url, judge_model):
@@ -172,6 +202,7 @@ def test_unknown_provider_falls_back_to_ollama_defaults(monkeypatch):
         ("groq", "GROQ_API_KEY"),
         ("openai", "OPENAI_API_KEY"),
         ("openrouter", "OPENROUTER_API_KEY"),
+        ("gemini", "GEMINI_API_KEY"),
     ],
 )
 def test_provider_api_key_aliases_fill_in_the_key(monkeypatch, provider, env_name):

@@ -334,6 +334,39 @@ def test_openai_compat_omits_extra_content_when_absent_or_invalid(monkeypatch):
     assert "extra_content" not in wire_call
 
 
+def test_create_client_uses_the_openai_compatible_adapter_for_gemini():
+    from research_agent.config import Settings
+    from research_agent.llm import create_client
+
+    settings = Settings(
+        provider="gemini",
+        model="gemini-3.5-flash-lite",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        api_key="test-key",
+        judge_model="gemini-3.5-flash-lite",
+    )
+    client = create_client(settings)
+
+    try:
+        assert isinstance(client, OpenAICompatClient)
+        assert client.name == "gemini"
+        assert client.model == "gemini-3.5-flash-lite"
+        assert str(client._http.base_url).rstrip("/") == (
+            "https://generativelanguage.googleapis.com/v1beta/openai"
+        )
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_create_client_requires_a_gemini_key():
+    from research_agent.config import Settings
+    from research_agent.llm import create_client
+
+    settings = Settings(provider="gemini", api_key=None)
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        create_client(settings)
+
+
 def test_ollama_unparseable_tool_arguments_are_redacted():
     secret = "sk-ollamaargs123456"
     client = OllamaClient(model="qwen3.5:4b")

@@ -15,7 +15,7 @@ from typing import Literal
 
 from .redaction import redact_text, register_secret
 
-Provider = Literal["ollama", "groq", "openai", "openrouter"]
+Provider = Literal["ollama", "groq", "openai", "openrouter", "gemini"]
 
 # (default model, default base url) per provider.
 PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
@@ -23,6 +23,10 @@ PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
     "groq": ("openai/gpt-oss-120b", "https://api.groq.com/openai/v1"),
     "openai": ("gpt-4.1-mini", "https://api.openai.com/v1"),
     "openrouter": ("openai/gpt-oss-20b", "https://openrouter.ai/api/v1"),
+    "gemini": (
+        "gemini-3.5-flash-lite",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+    ),
 }
 
 # Cheap model for classification-style calls (support judging, conflict scan).
@@ -32,6 +36,7 @@ JUDGE_DEFAULTS: dict[str, str] = {
     "ollama": "",
     "openai": "gpt-4.1-nano",
     "openrouter": "openai/gpt-oss-20b",
+    "gemini": "gemini-3.5-flash-lite",
 }
 
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -156,6 +161,8 @@ class Settings:
             return _env_any("OPENAI_API_KEY", "openai_api_key")
         if provider == "openrouter":
             return _env_any("OPENROUTER_API_KEY", "openrouter_api_key")
+        if provider == "gemini":
+            return _env_any("GEMINI_API_KEY", "gemini_api_key")
         return None
 
     def provider_default_url(self) -> str:

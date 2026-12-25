@@ -66,11 +66,12 @@ Copy-Item .env.example .env
 On macOS or Linux, activate with `source .venv/bin/activate` and copy the
 environment file with `cp .env.example .env`.
 
-Set `RA_PROVIDER` in `.env` to `ollama`, `groq`, `openai`, or `openrouter`. The
-code default is `ollama`; `.env.example` starts on `groq`, so change it to the
-provider you use. For the local provider, start Ollama and make sure the
-configured model is pulled. For a hosted provider, set the matching key
-(`GROQ_API_KEY`, `OPENAI_API_KEY`, or `OPENROUTER_API_KEY`) or `RA_API_KEY`.
+Set `RA_PROVIDER` in `.env` to `ollama`, `groq`, `openai`, `openrouter`, or
+`gemini`. The code default is `ollama`; `.env.example` starts on `groq`, so
+change it to the provider you use. For the local provider, start Ollama and make
+sure the configured model is pulled. For a hosted provider, set the matching key
+(`GROQ_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, or `GEMINI_API_KEY`) or
+`RA_API_KEY`.
 
 Start the web interface:
 
@@ -93,7 +94,7 @@ Settings come from environment variables with the `RA_` prefix, or from a local
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `RA_PROVIDER` | `ollama` | `ollama`, `groq`, `openai`, or `openrouter` |
+| `RA_PROVIDER` | `ollama` | `ollama`, `groq`, `openai`, `openrouter`, or `gemini` |
 | `RA_MODEL` | per provider | Generation model |
 | `RA_JUDGE_MODEL` | per provider | Cheaper model for support judging; empty means use `RA_MODEL` |
 | `RA_BASE_URL` | per provider | Provider endpoint |
@@ -101,6 +102,7 @@ Settings come from environment variables with the `RA_` prefix, or from a local
 | `GROQ_API_KEY` | none | Used automatically when `RA_PROVIDER=groq` |
 | `OPENAI_API_KEY` | none | Used automatically when `RA_PROVIDER=openai` |
 | `OPENROUTER_API_KEY` | none | Used automatically when `RA_PROVIDER=openrouter` |
+| `GEMINI_API_KEY` | none | Used automatically when `RA_PROVIDER=gemini` |
 | `RA_TEMPERATURE` | `0.2` | Default temperature in `Settings`; pipeline stages currently use their own fixed values |
 | `RA_MAX_TOKENS` | per provider | Default output cap in `Settings`; pipeline stages currently use their own caps |
 | `RA_THINK` | `false` | Enable Ollama thinking mode (`think` field); responses are not streamed |
