@@ -20,8 +20,9 @@ from dataclasses import dataclass, field
 from typing import Callable, Literal, Sequence
 
 from .llm import LLMClient, Message, ToolCall, Usage
+from .redaction import redact_text
 from .tools.registry import Tool, ToolRegistry
-from .tracing import span
+from .tracing import check_budget, current_tracer, span
 
 StopReason = Literal["final_answer", "max_steps", "loop_detected"]
 
@@ -217,6 +218,9 @@ class Agent:
             args=json.dumps(call.arguments, ensure_ascii=False)[:200],
         ) as item:
             try:
+                # A budget already crossed must not spend on another tool,
+                # even if a caller swallowed the previous post-call check.
+                check_budget(current_tracer())
                 # A tool is allowed to be slow, not to be infinite. Without
                 # this bound one hung search/fetch call can consume the whole
                 # question's timeout, and cancellation then waits on its
@@ -233,6 +237,7 @@ class Agent:
             if item is not None:
                 item.attributes["output_chars"] = len(output)
                 if output.startswith("ERROR:"):
+                    output = redact_text(output)
                     item.status = "error"
                     item.error = output[:200]
             return self._truncate(output)

@@ -39,6 +39,7 @@ from typing import Any, Callable, Iterator, Sequence
 
 from .llm import LLMClient, LLMResponse, Message, Usage
 from .pricing import RunBudget, apply_cost
+from .redaction import redact_text, redact_value
 
 # --------------------------------------------------------------------------- #
 # current tracer / current span
@@ -91,7 +92,7 @@ class Span:
         return max(0.0, self.end_ms - self.start_ms)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        return redact_value({
             "id": self.id,
             "parent_id": self.parent_id,
             "name": self.name,
@@ -108,7 +109,7 @@ class Span:
                 "total": self.usage.total_tokens,
                 "cost_usd": round(self.usage.cost_usd, 8),
             },
-        }
+        })
 
 
 # Called on every span start and end. Used by the live web UI to stream a run
@@ -192,7 +193,7 @@ class Tracer:
             yield item
         except BaseException as exc:  # cancellation is an error for this span
             item.status = "error"
-            item.error = f"{type(exc).__name__}: {exc}"
+            item.error = redact_text(f"{type(exc).__name__}: {exc}")
             raise
         finally:
             item.end_ms = self.now_ms()
@@ -260,13 +261,22 @@ class Tracer:
             stage = self._stage_name(item, by_id)
             row = by_stage.setdefault(
                 stage,
-                {"calls": 0, "prompt": 0, "completion": 0, "total": 0, "cost_usd": 0.0},
+                {
+                    "calls": 0,
+                    "prompt": 0,
+                    "completion": 0,
+                    "total": 0,
+                    "cost_usd": 0.0,
+                    "priced": True,
+                },
             )
             row["calls"] += 1
             row["prompt"] += item.usage.prompt_tokens
             row["completion"] += item.usage.completion_tokens
             row["total"] += item.usage.total_tokens
             row["cost_usd"] += item.usage.cost_usd
+            if not item.attributes.get("priced", True):
+                row["priced"] = False
         for row in by_stage.values():
             row["cost_usd"] = round(row["cost_usd"], 8)
 
@@ -284,7 +294,7 @@ class Tracer:
 
         slowest = sorted(llm, key=lambda item: item.duration_ms, reverse=True)[:5]
 
-        return {
+        return redact_value({
             "duration_ms": round(self.now_ms(), 1),
             "span_count": len(self.spans),
             "llm_calls": len(llm),
@@ -319,7 +329,7 @@ class Tracer:
                 }
                 for item in self.critical_path()
             ],
-        }
+        })
 
     def critical_path(self) -> list[Span]:
         """The chain of spans that determines the wall clock.
@@ -342,7 +352,7 @@ class Tracer:
 
     # -- export --------------------------------------------------------- #
     def to_dict(self) -> dict[str, Any]:
-        return {
+        return redact_value({
             "trace_id": self.trace_id,
             "name": self.name,
             "started_at": self.started_at.isoformat(),
@@ -352,7 +362,7 @@ class Tracer:
                 for item in sorted(self.spans, key=lambda item: item.start_ms)
             ],
             "summary": self.summary(),
-        }
+        })
 
     def save(self, path: str | Path) -> Path:
         path = Path(path)
@@ -371,6 +381,7 @@ class Tracer:
     # -- rendering ------------------------------------------------------ #
     def to_html(self) -> str:
         data = self.to_dict()
+        safe_name = str(data["name"])
         summary = data["summary"]
         spans = data["spans"]
 
@@ -440,7 +451,7 @@ class Tracer:
                     f"<td>{row['prompt']:,}</td>"
                     f"<td>{row['completion']:,}</td>"
                     f"<td>{row['total']:,}</td>"
-                    f"<td>{money(row['cost_usd'])}</td>"
+                    f"<td>{money(row['cost_usd']) if row.get('priced', True) else 'n/a'}</td>"
                     "</tr>"
                 )
             return "".join(out) or '<tr><td colspan="6">no calls</td></tr>'
@@ -491,7 +502,7 @@ class Tracer:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>trace · {html.escape(self.name)[:80]}</title>
+<title>trace · {html.escape(safe_name)[:80]}</title>
 <style>
 :root {{
   --ink:#1f2933; --muted:#6b7785; --line:#e4e7eb; --bg:#f8f9fb;
@@ -545,7 +556,7 @@ code {{ background:#eef1f4; padding:1px 5px; border-radius:4px; font-size:12px; 
 </style>
 </head>
 <body>
-<h1>{html.escape(self.name)}</h1>
+<h1>{html.escape(safe_name)}</h1>
 <p class="meta">trace {html.escape(self.trace_id)} · {html.escape(self.started_at.strftime("%Y-%m-%d %H:%M:%S UTC"))} · {len(spans)} spans</p>
 <section class="tiles">
   <div class="tile"><span>wall clock</span><strong>{summary['duration_ms'] / 1000:.1f}s</strong></div>
@@ -606,6 +617,17 @@ def money(value: float | None) -> str:
 # --------------------------------------------------------------------------- #
 # LLM client wrapper
 # --------------------------------------------------------------------------- #
+def check_budget(tracer: Tracer | None) -> None:
+    """Fail closed before another model/tool operation once a cap is crossed."""
+    if tracer is None or tracer.budget is None:
+        return
+    prior_unpriced = any(
+        entry.kind == "llm" and not entry.attributes.get("priced", True)
+        for entry in tracer.spans
+    )
+    tracer.budget.check(tracer.usage(), priced=not prior_unpriced)
+
+
 class TraceLLMClient(LLMClient):
     """Wraps any client and records one span per logical call.
 
@@ -630,16 +652,9 @@ class TraceLLMClient(LLMClient):
         reasoning_effort: str | None = None,
     ) -> LLMResponse:
         tracer = current_tracer()
-        if tracer is not None and tracer.budget is not None:
-            # Pre-flight: a stage may swallow the post-call BudgetExceeded and
-            # retry. Refuse to spend again once the cap is already crossed.
-            prior_unpriced = any(
-                entry.kind == "llm" and not entry.attributes.get("priced", True)
-                for entry in tracer.spans
-            )
-            tracer.budget.check(
-                tracer.usage(), priced=not prior_unpriced
-            )
+        # Pre-flight: a stage may swallow the post-call BudgetExceeded and
+        # retry. Refuse to spend again once the cap is already crossed.
+        check_budget(tracer)
         with span(
             "llm",
             kind="llm",

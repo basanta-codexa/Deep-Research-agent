@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 import research_agent.pipeline as pipeline_module
 from research_agent.llm import LLMResponse, Message, Usage
 from research_agent.pipeline import (
@@ -451,3 +453,34 @@ def test_null_cache_never_stores_anything():
         assert stats["hit_rate"] is None
 
     asyncio.run(check())
+
+
+def test_pipeline_cancellation_propagates_and_keeps_partial_trace(monkeypatch):
+    started = asyncio.Event()
+
+    class SlowPlanner:
+        def __init__(self, client, *, max_tokens: int = 1200) -> None:
+            pass
+
+        async def plan(self, question: str):
+            started.set()
+            await asyncio.sleep(10)
+            raise AssertionError("cancelled planner must not return")
+
+    monkeypatch.setattr(pipeline_module, "Planner", SlowPlanner)
+    pipeline = ResearchPipeline(BoomClient(), tools=[])
+
+    async def scenario():
+        task = asyncio.create_task(pipeline.run("Cancel this run"))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+
+    assert pipeline.last_trace is not None
+    spans = {item.name: item for item in pipeline.last_trace.spans}
+    assert spans["pipeline"].status == "error"
+    assert spans["plan"].status == "error"
+    assert "CancelledError" in (spans["plan"].error or "")
