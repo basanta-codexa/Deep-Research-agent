@@ -1,121 +1,92 @@
-# Deep Research Agent — Build Roadmap
+# Roadmap
 
-## The thesis
+## Objective
 
-Most "research agent" projects are a `while` loop wrapped around a search API. They look
-impressive in a demo and fall apart under scrutiny, because nobody can tell whether the
-report is *true*.
+Build a research agent whose reports are traceable to retrieved evidence. Every
+factual claim in the final report should map to a stored source passage, and the
+system should measure whether that passage actually supports the claim.
 
-This project's thesis is **verifiable research**:
+The project is intended to be inspectable and reproducible: the agent loop,
+provider adapters, retrieval stack, tracing, and evaluation harness are
+implemented directly in this repository without an agent framework.
 
-> Every claim in the final report is linked to a specific span of a specific source,
-> and a machine checks that the span actually supports the claim.
+## Design principles
 
-That single constraint forces us to build the parts that are actually hard, and it is what
-makes the project resume-worthy instead of a weekend demo:
+- **Evidence before prose.** The writer receives stored claims and quotes, not
+  raw page text, and may cite only records that passed provenance and support
+  checks.
+- **Provider neutral.** Generation and judging go through a small `LLMClient`
+  interface. Ollama, Groq, OpenAI, OpenRouter, and Gemini are supported without
+  changing pipeline code.
+- **Measure behavior.** Evaluation records success, support quality, citation
+  coverage, keyword recall, failures, token usage, latency, and cost with
+  cluster-bootstrap intervals.
+- **Fail safely.** Retrieval enforces SSRF controls, budgets fail closed for
+  unpriced models, secrets are redacted at output boundaries, and stage errors
+  produce partial results and traces instead of crashing the process.
+- **Prefer explicit contracts.** Internal data shapes and policies are covered
+  by deterministic offline tests.
 
-| What everyone builds | What we build |
-| --- | --- |
-| "agent writes a report" | claim → source span → machine-verified support |
-| one big prompt | planner + parallel sub-agents with token budgets |
-| no evaluation | citation precision/recall, support rate, coverage, cost/latency |
-| `print()` debugging | structured traces + a viewer |
-| works only with one API | provider abstraction (local Ollama by default) |
+## Architecture
 
-## Architecture we're aiming at
-
-```
-                     ┌──────────────────────┐
-   question ────────▶│      RESEARCHER      │
-                     │  (orchestrator loop) │
-                     └──────────┬───────────┘
-                                │
-        ┌───────────────────────┼───────────────────────┐
-        ▼                       ▼                       ▼
-   ┌─────────┐            ┌────────────┐          ┌────────────┐
-   │ Planner │            │ Sub-agent  │   ...    │ Sub-agent  │
-   │ (splits │            │  (own ctx) │          │  (own ctx) │
-   │  query) │            └─────┬──────┘          └─────┬──────┘
-   └─────────┘                  │                       │
-                                ▼                       ▼
-                        ┌───────────────────────────────────┐
-                        │  search → fetch → extract → note  │
-                        └───────────────┬───────────────────┘
-                                        ▼
-                              ┌──────────────────┐
-                              │  Evidence Store  │  claim + span + url + score
-                              └────────┬─────────┘
-                                       ▼
-                              ┌──────────────────┐
-                              │  Writer + Verifier│
-                              └────────┬─────────┘
-                                       ▼
-                            report.md + report.json + trace.json
+```text
+question
+  -> Planner                 3-5 sub-questions with search queries
+  -> ResearchOrchestrator    bounded parallel sub-agents
+       -> SubAgent           read_source loop + structured extraction
+            -> Search        DuckDuckGo (cached, authority-ranked)
+            -> Fetch         SSRF-guarded HTTP fetch + text extraction
+  -> EvidenceStore           quote location, spans, deduplication, provenance
+  -> ClaimVerifier           support verdicts + conflict scan
+  -> ReportWriter            citation-gated draft, repair, references
+  -> Quality gate            publish, reject, or mark limited evidence
+  -> Artifacts               report, evidence, plan, trace, summary
 ```
 
-## Phases
+## Milestones
 
-### Phase 0 — Foundations (steps 1–3)
-Build the plumbing every later step depends on. Nothing user-visible yet, but this is where
-most of the *engineering* lives.
-
-| Step | Concept | Deliverable | You'll be able to explain |
+| Phase | Steps | Scope | Status |
 | --- | --- | --- | --- |
-| 1 | Provider abstraction | `LLMClient` interface + Ollama adapter | why SDKs leak, why you normalize message formats, token accounting |
-| 2 | The agent loop | ReAct loop with stop conditions + step budget | why one big prompt fails, what ReAct actually is, why loops diverge |
-| 3 | Tool registry | `@tool` decorator, JSON-schema from signatures, validation | why schemas must be generated not hand-written, error text as model feedback |
+| Core runtime | 1-3 | Provider interface and adapters, ReAct loop with step limits, typed tool registry | Complete |
+| Retrieval | 4-7 | Search, fetch, extraction, SQLite cache, planning, parallel sub-agents, evidence store | Complete |
+| Synthesis | 8-9 | Citation-gated writer with repair, claim verification, conflict detection | Complete |
+| Evaluation and tracing | 10-12 | 30-question dataset, metrics, independent re-judging, traces and cost accounting, ablation tooling | Complete; ablation runs pending provider credit |
+| Packaging and documentation | 13-14 | Package metadata, offline test suite, CI, usage and architecture documentation | Complete; documentation maintained alongside changes |
+| Production hardening | -- | Reliability, retrieval breadth, evaluation coverage, and deployment work | In progress |
 
-### Phase 1 — Retrieval (steps 4–7)
-Getting good text into the system, cheaply.
+### Completed capabilities
 
-| Step | Concept | Deliverable | You'll be able to explain |
-| --- | --- | --- | --- |
-| 4 | Search + fetch + extract | pluggable search, readability-style extraction, SQLite cache | idempotency, rate limits, why raw HTML is unusable |
-| 5 | Planning | query decomposition into sub-questions | static vs dynamic planning, over/under-decomposition |
-| 6 | Sub-agents | fan-out with isolated context + token budgets | context rot, why sub-agents exist, worst-case cost math |
-| 7 | Evidence store | structured notes: claim, quote, url, span offsets | why raw text in context is a liability |
+- **Provider layer:** Ollama plus an OpenAI-compatible adapter used by Groq,
+  OpenAI, OpenRouter, and Gemini. Retries, timeouts, usage accounting, tool-call
+  metadata preservation, and error redaction live in the shared layer.
+- **Agent runtime:** planner, parallel sub-agents with isolated context,
+  structured output fallback, tool validation, per-tool timeouts, and loop
+  detection.
+- **Retrieval:** DuckDuckGo search with cache and URL validation, SSRF-hardened
+  fetch with DNS pinning, trafilatura extraction, and deterministic source
+  authority tiers.
+- **Evidence and writing:** deterministic quote spans, citable policy, support
+  judging, conflict scanning, citation checks, one repair attempt, deterministic
+  cleanup of uncited paragraphs, and a publication quality gate.
+- **Web application:** FastAPI SSE endpoint with bearer authentication, rate and
+  concurrency limits, per-run budgets, timeout handling, and a dependency-free
+  browser client.
+- **Evaluation and observability:** dataset runner, independent re-judge,
+  summary comparison, paired ablation statistics, JSON/HTML traces, and redacted
+  provenance manifests.
 
-### Phase 2 — Synthesis (steps 8–9)
-Turning evidence into a report that survives scrutiny.
+### Near-term priorities
 
-| Step | Concept | Deliverable | You'll be able to explain |
-| --- | --- | --- | --- |
-| 8 | Writer | report with inline citations, claim↔source mapping | grounding, hallucinated citations, structured output |
-| 9 | Verifier | LLM-judge + string-overlap checks, contradiction detection | NLI, judge bias, why verification is its own agent |
+1. Cap provider `Retry-After` delays and add total LLM-call deadlines.
+2. Report conflict-scan failures explicitly instead of returning an empty list.
+3. Expand live-provider smoke coverage and rerun post-fix evaluation baselines.
+4. Run the planned ablations against a fresh control run.
+5. Continue documentation and configuration reconciliation as behavior changes.
 
-### Phase 3 — Proof (steps 10–12)
-This is the part 95% of side projects skip, and the part interviewers ask about.
+## Non-goals
 
-| Step | Concept | Deliverable | You'll be able to explain |
-| --- | --- | --- | --- |
-| 10 | Evals | dataset of ~30 questions, metric code, regression runs | why "it looked good" is not evidence, metric design |
-| 11 | Observability | spans, token/cost accounting, `trace.json` + HTML viewer | where the tokens went, latency attribution |
-| 12 | Tuning | ablations: single-agent vs multi-agent, model A vs B | empirical claims, not vibes |
-
-### Phase 4 — Ship (steps 13–14)
-
-| Step | Concept | Deliverable | You'll be able to explain |
-| --- | --- | --- | --- |
-| 13 | Packaging | `pyproject.toml`, pytest suite, GitHub Actions, Docker | reproducible builds, test pyramid for LLM apps |
-| 14 | Story | README with real numbers, demo recording, design doc | how to present engineering work |
-
-## Resume bullets we are building toward
-
-Numbers are placeholders — step 10 fills them in with real measurements.
-
-- Built a multi-agent research system in Python with a provider-agnostic LLM layer
-  (local Ollama + OpenAI-compatible), ~N LOC, fully offline-capable.
-- Designed a claim-level verification pipeline that links every sentence to a source span;
-  achieved **XX% claim-support rate** and **YY% citation precision** on a 30-question eval set.
-- Cut cost per report by **ZZ%** via parallel sub-agents with per-agent token budgets and
-  cached retrieval.
-- Added structured tracing + eval harness; caught a **WW pt** regression from prompt changes
-  that manual review missed.
-
-## Honest notes
-
-- A 4B local model will be a weak agent. That is *useful*: you will see failures concretely
-  and learn why evals, retries and constraints exist. Demos switch to a stronger model via
-  config, not code changes.
-- We write everything from scratch first (no LangChain / CrewAI), then you can compare. You
-  cannot debug a framework whose loop you've never implemented.
+- Training or fine-tuning base models.
+- A proprietary search index or crawler.
+- Replacing deterministic evidence checks with model self-assessment.
+- Supporting arbitrary agent frameworks or orchestration layers inside the
+  pipeline.

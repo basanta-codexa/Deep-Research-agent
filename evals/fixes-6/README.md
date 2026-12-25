@@ -1,58 +1,58 @@
-# Post-fix repair run (6 questions)
+# Six-Question Repair Run
 
-This is a targeted rerun of the six questions that failed the frozen
-30-question baseline. It is evidence that the fixes worked, **not** a new
-baseline: the questions were selected because they failed, so the 100% success
-rate is not comparable to the 30-question sample.
+This directory contains a targeted rerun of the six questions that failed the
+frozen 30-question baseline. It verifies the fixes applied after that baseline;
+it is not a new baseline. The questions were selected because they failed, so
+the 100% success rate is not comparable to the 30-question sample.
 
-| setting | value |
+| Setting | Value |
 | --- | --- |
-| provider | `openrouter` |
-| generation model | `openai/gpt-oss-20b` |
-| in-run judge | `openai/gpt-oss-20b` |
-| independent re-judge | `openai/gpt-oss-120b` |
-| questions | `asyncio-run-entrypoint`, `http-conditional-get`, `k8s-probe-types`, `python-iterable-iterator-generator`, `security-password-hashing`, `pytest-fixture-scope` |
+| Provider | `openrouter` |
+| Generation model | `openai/gpt-oss-20b` |
+| In-run judge | `openai/gpt-oss-20b` |
+| Independent re-judge | `openai/gpt-oss-120b` |
+| Questions | `asyncio-run-entrypoint`, `http-conditional-get`, `k8s-probe-types`, `python-iterable-iterator-generator`, `security-password-hashing`, `pytest-fixture-scope` |
 
 ## Results
 
-| metric | self-judged (20b) | independent (120b) | 95% CI (120b) |
+| Metric | Self-judged (20b) | Independent (120b) | 95% CI (120b) |
 | --- | ---: | ---: | ---: |
-| success rate | 100.0% (6/6) | 100.0% | 100.0%-100.0% |
-| strict support | 88.5% | **86.8%** | 73.5%-97.6% |
-| lenient support | 98.3% | **96.7%** | 90.0%-100.0% |
-| citation coverage | 100.0% | 100.0% | 100.0%-100.0% |
-| citation precision | 100.0% (invariant) | 97.1% | 92.9%-100.0% |
-| keyword recall | 100.0% | 100.0% | 100.0%-100.0% |
-| misconception hits | 0.0% | 0.0% | 0.0%-0.0% |
+| Success rate | 100.0% (6/6) | 100.0% | 100.0%-100.0% |
+| Strict support | 88.5% | **86.8%** | 73.5%-97.6% |
+| Lenient support | 98.3% | **96.7%** | 90.0%-100.0% |
+| Citation coverage | 100.0% | 100.0% | 100.0%-100.0% |
+| Citation precision | 100.0% (invariant) | 97.1% | 92.9%-100.0% |
+| Keyword recall | 100.0% | 100.0% | 100.0%-100.0% |
+| Misconception hits | 0.0% | 0.0% | 0.0%-0.0% |
 
-Verdicts (36 claims):
+Verdicts over 36 claims:
 
-| judge | supported | partial | unsupported | contradicted | unjudged |
+| Judge | Supported | Partial | Unsupported | Contradicted | Unjudged |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 20b self | 31 | 4 | 1 | 0 | 0 |
 | 120b re-judge | 30 | 4 | 2 | 0 | 0 |
 
 Cost and latency:
 
-| metric | value |
+| Metric | Value |
 | --- | ---: |
-| total tokens | 207,318 |
-| tokens / question | 34,553 |
-| total wall clock | 741.9 s |
-| seconds / question | 123.6 |
-| total cost | $0.0143 |
-| cost / question | $0.0024 |
+| Total tokens | 207,318 |
+| Tokens per question | 34,553 |
+| Total wall clock | 741.9 s |
+| Seconds per question | 123.6 |
+| Total cost | $0.0143 |
+| Cost per question | $0.0024 |
 
 ## Fixes exercised
 
-| commit | change |
+| Commit | Change |
 | --- | --- |
-| `762051c` | writer requests `reasoning_effort=low`; every tool call has a 60 s timeout |
-| `8da9d00` | writer is told which sub-questions have no extracted evidence and must omit them / record the gap |
-| `7fab278` | writer cites list items; eval JSON writes retry a transient Windows `PermissionError` |
-| `64fa956` | writer writes cited prose instead of markdown tables |
+| `762051c` | Writer requests `reasoning_effort=low`; every tool call has a 60-second timeout |
+| `8da9d00` | Writer is told which sub-questions have no extracted evidence and must omit them or record the gap |
+| `7fab278` | Writer cites list items; evaluation JSON writes retry transient Windows `PermissionError` failures |
+| `64fa956` | Writer produces cited prose instead of markdown tables |
 
-## Reproduce
+## Reproducing the run
 
 ```powershell
 $env:RA_PROVIDER='openrouter'

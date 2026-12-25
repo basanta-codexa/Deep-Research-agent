@@ -1,13 +1,9 @@
-# Internal Contracts — Phase 1
+# Internal Contracts
 
-_This document records the stable internal contracts after Phase 1. It describes
-the checked-out implementation, not a future design. Code and tests remain the
-source of truth; update this file when a contract changes deliberately._
-
-Phase 1 made existing guarantees explicit and fixed only proven defects. The
-public workflow, provider adapters, evidence/citation policy, web API, and
-evaluation artifacts keep their previous behavior except for the bugs listed at
-the end of this document.
+This document specifies the internal contracts established and verified in
+Phase 1. It describes the checked-out implementation, not a future design. Code
+and tests remain the source of truth; update this document when a contract
+changes deliberately.
 
 ## Configuration
 
@@ -69,7 +65,9 @@ least `30` seconds by the server.
 
 - `lookup(provider, model)` checks `RA_PRICE_INPUT` / `RA_PRICE_OUTPUT` (both
   required, otherwise ignored), then a model-specific entry, then a
-  provider-level entry. Unknown pricing returns `None`, never `0.0`.
+  provider-level entry. Ollama, Groq, and Gemini have provider-level `$0`
+  entries for free-tier deployments. Unknown pricing returns `None`, never
+  `0.0`.
 - Unpriced calls remain `cost_usd=0.0` on the call record, carry
   `attributes["priced"] = False`, appear in `unpriced_models`, and force the
   trace total cost to `None` / `n/a`.
@@ -129,10 +127,12 @@ async def chat(
 
 - `OllamaClient` talks to raw `/api/chat`, sets `stream: false`, maps `think` and
   `num_ctx` from settings, and normalizes string or dict tool arguments.
-- `OpenAICompatClient` talks to `/chat/completions`, requires an API key, and
-  registers it for redaction. `reasoning_effort` uses the nested `reasoning`
-  object for OpenRouter and a top-level `reasoning_effort` field for OpenAI, and
-  is omitted for non-reasoning models.
+- `OpenAICompatClient` talks to `/chat/completions` for Groq, OpenAI,
+  OpenRouter, and Gemini, requires an API key, and registers it for redaction.
+  `reasoning_effort` uses the nested `reasoning` object for OpenRouter and a
+  top-level `reasoning_effort` field for supported OpenAI model families, and is
+  omitted for non-reasoning models. Tool-call `extra_content` metadata is parsed
+  and echoed back on assistant tool-call turns.
 - Error taxonomy: `LLMError` is the base; `TransientLLMError` and
   `PermanentLLMError` classify provider failures. `post_json` retries retryable
   statuses (`408`, `409`, `425`, `429`, `500`, `502`, `503`, `504`) and
@@ -499,9 +499,10 @@ payloads, and serialized artifacts.
 - Budget checks run before tools and before/after LLM calls; in-flight calls can
   finish after another call crosses a cap, but no new call starts.
 
-## Phase 1 proven bug fixes
+## Defect fixes covered by Phase 1
 
-These are behavior changes limited to defects demonstrated by tests:
+Phase 1 behavior changes were limited to defects demonstrated by regression
+tests:
 
 1. **Unicode case expansion offsets** — normalized quote matching could emit
    out-of-range offsets when lowercasing expanded one code point. The index map
@@ -544,8 +545,8 @@ These are behavior changes limited to defects demonstrated by tests:
 
 ## Regression coverage
 
-Phase 1 tests are deterministic and offline (fake clients, mock transports,
-injected resolvers). Coverage by contract:
+The test suite is deterministic and offline, using fake clients, mock
+transports, and injected resolvers. Coverage by contract:
 
 | Area | Test files |
 | --- | --- |
@@ -564,16 +565,17 @@ injected resolvers). Coverage by contract:
 | SSE/span/log redaction and stream lifecycle | `tests/test_web_events.py` |
 | Web auth/rate/concurrency/timeout and eval artifact redaction | `tests/test_web_server.py`, `tests/test_web_security.py`, `tests/test_manifest.py`, `tests/test_eval.py` |
 
-## Known limitations / not changed in Phase 1
+## Known limitations
 
-- Live/paid provider calls and the eval preflight were not run; all tests are
-  offline.
-- `Retry-After` is still uncapped and LLM HTTP timeouts remain hard-coded per
-  adapter; total-call deadlines are future reliability work.
+- Automated tests do not call live providers or run the evaluation preflight;
+  provider authentication, rate limits, and live retrieval remain untested in
+  CI.
+- `Retry-After` is uncapped and LLM HTTP timeouts remain fixed per adapter;
+  total-call deadlines are future reliability work.
 - A failed conflict scan still degrades to an empty conflict list without an
   `unscanned` marker or failure usage.
-- `PipelineConfig` comments still describe post-call budget checks; the actual
+- `PipelineConfig` comments describe post-call budget checks; the actual
   contract is pre-flight plus post-call as described above.
-- Roadmap phases 2+ features (adaptive research loop, fetch/document expansions,
-  provider routing, durable jobs, prompt-injection defenses, CI expansions) are
-  intentionally out of scope for Phase 1.
+- Later-phase features (adaptive research loop, expanded document handling,
+  provider routing, durable jobs, prompt-injection defenses, and broader CI
+  coverage) are outside the Phase 1 contract.
