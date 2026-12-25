@@ -101,18 +101,19 @@ Settings come from environment variables with the `RA_` prefix, or from a local
 | `GROQ_API_KEY` | none | Used automatically when `RA_PROVIDER=groq` |
 | `OPENAI_API_KEY` | none | Used automatically when `RA_PROVIDER=openai` |
 | `OPENROUTER_API_KEY` | none | Used automatically when `RA_PROVIDER=openrouter` |
-| `RA_TEMPERATURE` | `0.2` | Sampling temperature |
-| `RA_MAX_TOKENS` | provider default | Output token cap |
-| `RA_THINK` | `false` | Stream reasoning tokens from Ollama |
+| `RA_TEMPERATURE` | `0.2` | Default temperature in `Settings`; pipeline stages currently use their own fixed values |
+| `RA_MAX_TOKENS` | per provider | Default output cap in `Settings`; pipeline stages currently use their own caps |
+| `RA_THINK` | `false` | Enable Ollama thinking mode (`think` field); responses are not streamed |
 | `RA_NUM_CTX` | `8192` | Ollama context window |
-| `RA_CACHE_TTL` | `86400` | Seconds a cached page or search stays fresh |
-| `RA_TIMEOUT` | `20` | Per-request network timeout |
+| `RA_CACHE_PATH` | `cache/agent.sqlite3` | SQLite cache path |
+| `RA_CACHE_TTL` | `86400` | Seconds a cached page stays fresh; the search cache defaults to `3600` s |
+| `RA_TIMEOUT` | `20` | Retrieval timeout for search and page fetch; LLM HTTP timeouts are fixed in the adapters |
 | `RA_WEB_TIMEOUT` | `360` | Wall-clock budget for one web run |
 | `RA_WEB_TOKEN` | none (required) | Bearer token for `POST /api/research`; unset disables runs |
 | `RA_WEB_RATE_LIMIT` | `5` | Requests allowed per client within one rate-limit window |
 | `RA_WEB_RATE_WINDOW_S` | `60` | Length of the per-client sliding rate-limit window in seconds |
 | `RA_WEB_MAX_CONCURRENCY` | `2` | Maximum simultaneous research runs |
-| `RA_WEB_MAX_TOKENS` | `200000` | Per-run token cap, checked after every model call |
+| `RA_WEB_MAX_TOKENS` | `200000` | Per-run token cap, checked before each call and after each model call |
 | `RA_WEB_MAX_COST_USD` | `1.0` | Per-run cost cap; unpriced models fail closed when set |
 | `RA_PRICE_INPUT` | none | USD per million prompt tokens; overrides the price table |
 | `RA_PRICE_OUTPUT` | none | USD per million completion tokens; must accompany the input price |
@@ -144,15 +145,20 @@ session storage.
 The server also enforces a per-client sliding-window rate limit
 (`RA_WEB_RATE_LIMIT` per `RA_WEB_RATE_WINDOW_S`), a global concurrency cap
 (`RA_WEB_MAX_CONCURRENCY`), and per-run token and cost ceilings
-(`RA_WEB_MAX_TOKENS`, `RA_WEB_MAX_COST_USD`). Rate-limited or over-capacity
-requests return `429` with `Retry-After`. Because a cost cap cannot be verified
-for an unpriced model, those runs fail closed; set `RA_PRICE_INPUT` and
-`RA_PRICE_OUTPUT` (or add a table entry) for providers not covered by
-`research_agent/pricing.py`.
+(`RA_WEB_MAX_TOKENS`, `RA_WEB_MAX_COST_USD`). Budgets are checked before each
+model or tool call and after each model call: a call already in flight when
+another call crosses the cap may finish, but any later call is refused before
+touching the provider or tool. Rate-limited or over-capacity requests return
+`429` with `Retry-After`. Because a cost cap cannot be verified for an unpriced
+model, those runs fail closed; set `RA_PRICE_INPUT` and `RA_PRICE_OUTPUT` (or
+add a table entry) for providers not covered by `research_agent/pricing.py`.
 
-Outbound page fetches resolve DNS once, reject non-public addresses on every
-redirect hop, and connect to the pinned IP address with the original `Host`
-header and TLS SNI, closing the DNS-rebinding gap.
+Outbound page fetches resolve DNS once per hop, reject non-public addresses on
+every redirect hop, and connect to the pinned IP address with the original
+`Host` header and TLS SNI, closing the DNS-rebinding gap. Fetch, provider, tool,
+and verification errors are normalized and passed through central redaction, so
+API keys, bearer tokens, and URL credentials are masked in logs, errors, traces,
+SSE frames, and browser payloads.
 
 ## Evaluation
 
@@ -284,7 +290,7 @@ python -m ruff check .
 python -m pytest
 ```
 
-The suite has 288 tests and runs without an API key or network access. Model
+The suite has 458 tests and runs without an API key or network access. Model
 calls are replaced by scripted fake clients. CI runs the same lint and test
 commands on Python 3.11 and 3.12 for every push and pull request.
 
@@ -307,6 +313,9 @@ commands on Python 3.11 and 3.12 for every push and pull request.
 
 ## Documentation
 
+- [Internal contracts (Phase 1)](docs/architecture/contracts.md)
+- [Architecture snapshot (Phase 0)](docs/architecture/current-state.md)
+- [Quality baseline (Phase 0)](docs/quality/baseline.md)
 - [Evaluation methodology and metrics](evals/README.md)
 - [Ablation design and analysis](evals/ablations.md)
 - [Frozen 30-question baseline](evals/baseline-30/README.md)
