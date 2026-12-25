@@ -581,6 +581,93 @@ time.perf_counter() is monotonic and high resolution [{one.id}].
     )
     assert warning.severity == "warning"
     assert "Artificial intelligence" in warning.detail
+    # The final body returned after cleanup still satisfies the citation rules.
+    assert "uncited_paragraph" not in codes(
+        check_draft(
+            report.body,
+            {one.id, two.id},
+            source_by_id={one.id: one.url, two.id: two.url},
+        )
+    )
+
+
+def test_unknown_fabricated_id_fails_closed_after_repair():
+    store, one, two = make_store()
+    bad = draft_citing(one, two).replace(two.id, "ev_deadbeef")
+    client = FakeClient([bad, bad])
+
+    report = asyncio.run(
+        ReportWriter(client).write(question="Which clock?", store=store)
+    )
+
+    assert report.ok is False
+    assert report.repaired is True
+    assert client.calls == 2
+    assert "unknown_citation" in codes(report.errors)
+
+
+def test_raw_url_in_prose_fails_closed_after_repair():
+    store, one, two = make_store()
+    bad = draft_citing(one, two).replace(
+        "Gather propagates the first exception to the caller",
+        "See https://made-up.example/report for details; gather propagates the first exception",
+    )
+    client = FakeClient([bad, bad])
+
+    report = asyncio.run(
+        ReportWriter(client).write(question="Which clock?", store=store)
+    )
+
+    assert report.ok is False
+    assert report.repaired is True
+    assert "raw_url" in codes(report.errors)
+
+
+def test_unbracketed_ids_do_not_pass_final_validation():
+    store, one, two = make_store()
+    bad = draft_citing(one, two)
+    for item in (one, two):
+        bad = bad.replace(f"[{item.id}]", item.id)
+    client = FakeClient([bad, bad])
+
+    report = asyncio.run(
+        ReportWriter(client).write(question="Which clock?", store=store)
+    )
+
+    assert report.ok is False
+    assert "no_citations" in codes(report.errors)
+
+
+def test_writer_refuses_to_cite_evidence_that_failed_support_policy():
+    store, one, _ = make_store()
+    two = [item for item in store.items if item.id != one.id][0]
+    two.support = "unsupported"
+    bad = draft_citing(one, two)
+    client = FakeClient([bad, bad])
+
+    report = asyncio.run(
+        ReportWriter(client).write(question="Which clock?", store=store)
+    )
+
+    assert two not in store.citable()
+    assert report.ok is False
+    assert "unknown_citation" in codes(report.errors)
+
+
+def test_writer_refuses_to_cite_unverified_evidence():
+    store, one, _ = make_store()
+    two = [item for item in store.items if item.id != one.id][0]
+    two.match = "missing"
+    bad = draft_citing(one, two)
+    client = FakeClient([bad, bad])
+
+    report = asyncio.run(
+        ReportWriter(client).write(question="Which clock?", store=store)
+    )
+
+    assert two not in store.citable()
+    assert report.ok is False
+    assert "unknown_citation" in codes(report.errors)
 
 
 def test_writer_surfaces_conflicts_in_the_user_message():

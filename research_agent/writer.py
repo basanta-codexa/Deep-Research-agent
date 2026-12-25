@@ -447,7 +447,7 @@ def _remove_uncited_paragraphs(body: str) -> tuple[str, list[str]]:
         if (
             not section.lower().startswith("limitation")
             and len(text) >= 40
-            and not ID_RE.search(text)
+            and not extract_ids(text)
         ):
             removed.append(text)
         else:
@@ -550,7 +550,7 @@ def check_draft(
             continue  # limitations are meta-commentary, not claims
         if len(text) < 40:
             continue
-        if not ID_RE.search(text):
+        if not extract_ids(text):
             problems.append(
                 Problem(
                     "uncited_paragraph",

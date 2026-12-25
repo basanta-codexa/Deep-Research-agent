@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from .redaction import redact_text, redact_value
 from .subagent import SubAgentResult
 
 _PUNCT = str.maketrans(
@@ -93,8 +94,12 @@ def _normalize_with_map(text: str) -> tuple[str, list[int]]:
         else:
             previous_space = False
             char = char.translate(_PUNCT)
-        chars.append(char.lower())
-        origin.append(index)
+        # Unicode lowercasing can expand one code point into several
+        # (for example "İ" -> "i" + combining dot). Map every emitted
+        # character back to the original index so offsets stay in range.
+        for lowered in char.lower():
+            chars.append(lowered)
+            origin.append(index)
     return "".join(chars), origin
 
 
@@ -208,7 +213,7 @@ class Evidence:
     def to_dict(self) -> dict:
         # `verified` is a property, so asdict() would drop it — but downstream
         # consumers (the writer, the report) should not have to re-derive it.
-        return {**asdict(self), "verified": self.verified}
+        return redact_value({**asdict(self), "verified": self.verified})
 
 
 class EvidenceStore:
@@ -411,7 +416,9 @@ class EvidenceStore:
             "stats": self.stats(),
             "evidence": [item.to_dict() for item in self._items.values()],
         }
-        path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), "utf-8")
+        path.write_text(
+            json.dumps(redact_value(payload), indent=2, ensure_ascii=False), "utf-8"
+        )
         return path
 
     def to_markdown(self) -> str:
@@ -425,8 +432,8 @@ class EvidenceStore:
                 if item.span_start is not None
                 else "-"
             )
-            claim = item.claim.replace("|", "/")[:90]
-            url = item.url.replace("|", "/")
+            claim = redact_text(item.claim).replace("|", "/")[:90]
+            url = redact_text(item.url).replace("|", "/")
             lines.append(
                 f"| {item.id} | {claim} | {url} | "
                 f"{'yes' if item.verified else 'NO'} | {item.match} | {span} | "

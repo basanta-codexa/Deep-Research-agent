@@ -46,6 +46,7 @@ from .authority import (
 )
 from .evidence import Evidence, EvidenceStore
 from .llm import LLMClient, Message, Usage
+from .redaction import redact_text
 from .structured import complete_json
 
 Verdict = Literal["supported", "partial", "unsupported", "contradicted"]
@@ -175,7 +176,9 @@ class ClaimVerifier:
         ]
 
         def parse(text: str) -> SupportJudgement:
-            return SupportJudgement.model_validate(_parse_json(text))
+            judgement = SupportJudgement.model_validate(_parse_json(text))
+            judgement.reason = redact_text(judgement.reason)
+            return judgement
 
         judgement, usage = await complete_json(
             self.client, messages, parse=parse, max_tokens=self.max_tokens
@@ -199,7 +202,9 @@ class ClaimVerifier:
                         trust=source_tier(item.url),
                     )
                 except Exception as exc:  # never lose the batch to one bad call
-                    report.errors[item.id] = f"{type(exc).__name__}: {exc}"
+                    report.errors[item.id] = redact_text(
+                        f"{type(exc).__name__}: {exc}"
+                    )
                     return
             report.judgements[item.id] = judgement
             report.usage += usage
@@ -229,13 +234,34 @@ class ClaimVerifier:
             # support verdicts. Degrade to "no conflicts found, unscanned".
             return [], Usage()
 
+        if not isinstance(payload, dict):
+            return [], usage
+        raw_conflicts = payload.get("conflicts", [])
+        if not isinstance(raw_conflicts, list):
+            return [], usage
         known = {item.id for item in chosen}
         conflicts: list[Contradiction] = []
-        for raw in payload.get("conflicts", []) or []:
-            ids = [str(value) for value in raw.get("ids", []) if str(value) in known]
+        for raw in raw_conflicts:
+            if not isinstance(raw, dict):
+                continue
+            raw_ids = raw.get("ids", [])
+            if not isinstance(raw_ids, list):
+                continue
+            ids: list[str] = []
+            for value in raw_ids:
+                evidence_id = str(value)
+                if evidence_id in known and evidence_id not in ids:
+                    ids.append(evidence_id)
             if len(ids) < 2:
-                continue  # hallucinated or dangling id: drop the whole group
-            conflicts.append(Contradiction(ids=ids, why=str(raw.get("why", ""))[:300]))
+                continue  # hallucinated, dangling, or duplicate id: drop the group
+            reasons = raw.get("why", "")
+            why = "" if reasons is None else str(reasons)
+            conflicts.append(
+                Contradiction(
+                    ids=ids,
+                    why=redact_text(why[:300]),
+                )
+            )
         return conflicts, usage
 
 
@@ -247,13 +273,13 @@ def apply_verification(
         judgement = report.judgements.get(item.id)
         if judgement is not None:
             item.support = judgement.verdict
-            item.support_reason = judgement.reason
+            item.support_reason = redact_text(judgement.reason)
         elif item.id in report.errors:
             # Fail closed: an item we could not judge is not citable, even though
             # its quote was verified. "Unchecked" would let a 429-shaped hole
             # into the report.
             item.support = "unjudged"
-            item.support_reason = report.errors[item.id][:300]
+            item.support_reason = redact_text(report.errors[item.id][:300])
         if trust:
             item.trust = source_tier(item.url)
 

@@ -156,3 +156,88 @@ def test_evidence_dataclass_defaults_are_writer_safe():
     assert item.support == "unchecked"
     assert item.trust == "unknown"
     assert not item.verified
+
+
+# --------------------------------------------------------------------------- #
+# Phase 1 provenance matrix
+# --------------------------------------------------------------------------- #
+def test_locate_normalized_unicode_case_expansion_keeps_offsets_in_bounds():
+    text = "Intro. \u0130STANBUL office closes early. Tail."
+    quote = "\u0130stanbul office closes early."
+    span = locate_quote(text, quote)
+
+    assert span.match == "normalized"
+    assert span.start is not None and span.end is not None
+    assert 0 <= span.start < span.end <= len(text)
+    assert text[span.start : span.end] == "\u0130STANBUL office closes early."
+
+
+def test_locate_exact_non_ascii_cjk_text_returns_exact_offsets():
+    text = "\u524d\u8a00\u3002\u5f02\u6b65\u4efb\u52a1\u4f1a\u88ab\u53d6\u6d88\u3002\u540e\u8bb0\u3002"
+    quote = "\u5f02\u6b65\u4efb\u52a1\u4f1a\u88ab\u53d6\u6d88\u3002"
+    span = locate_quote(text, quote)
+
+    assert span.match == "exact"
+    assert text[span.start : span.end] == quote
+
+
+def test_locate_normalized_tabs_and_newlines_map_back_to_original_text():
+    text = "Alpha\t beta\n\n gamma   delta."
+    span = locate_quote(text, "alpha beta gamma delta.")
+
+    assert span.match == "normalized"
+    assert text[span.start : span.end] == text
+    assert "\t" in text[span.start : span.end]
+    assert "\n\n" in text[span.start : span.end]
+
+
+def test_locate_ambiguous_duplicate_quote_returns_first_match_deterministically():
+    text = "Repeat this sentence. Middle. Repeat this sentence."
+    first = locate_quote(text, "Repeat this sentence.")
+    second = locate_quote(text, "Repeat this sentence.")
+
+    assert first.match == "exact"
+    assert (first.start, first.end) == (second.start, second.end)
+    assert first.start == text.find("Repeat this sentence.")
+    assert text[first.start : first.end] == "Repeat this sentence."
+
+
+def test_locate_rejects_empty_source_quote_and_out_of_range_text():
+    assert locate_quote("", "anything").match == "missing"
+    assert locate_quote("some text", "").match == "missing"
+    # A quote longer than the source is simply absent, never clamped.
+    span = locate_quote("short", "a quote that is much longer than the source")
+    assert span.match == "missing"
+    assert span.start is None and span.end is None
+
+
+def test_outside_window_is_not_verified_and_never_citable_even_if_supported():
+    store = EvidenceStore(
+        full_sources={SOURCE: "Header. The full page mentions cancellation here. Footer."}
+    )
+    store.register_source(SOURCE, "Only this window was shown to the model.")
+    item = store.add(
+        claim="Cancellation is mentioned",
+        quote="The full page mentions cancellation here.",
+        url=SOURCE,
+    )
+    assert item is not None
+    item.support = "supported"
+
+    assert item.match == "outside_window"
+    assert item.exists_in_source is True
+    assert item.verified is False
+    assert item not in store.verified_items
+    assert item not in store.citable()
+
+
+def test_unchecked_verified_evidence_is_citable_for_standalone_stages():
+    store = EvidenceStore()
+    store.register_source(SOURCE, "The first exception is propagated to the caller.")
+    item = store.add("claim", "The first exception is propagated to the caller.", SOURCE)
+    assert item is not None
+    assert item.support == "unchecked"
+    assert item in store.citable()
+
+    item.support = "unjudged"
+    assert item not in store.citable()
