@@ -24,6 +24,7 @@ from pydantic import Field
 
 from ..authority import rank_search_results, source_tier
 from ..config import Settings
+from ..redaction import redact_text
 from ..retrieval.cache import Cache, CacheBackend
 from ..retrieval.fetch import FetchError, fetch
 from ..retrieval.search import (
@@ -95,7 +96,7 @@ def _build_tools(
         try:
             results = await backend.search(query, max_results)
         except SearchError as exc:
-            return f"ERROR: {exc}"
+            return f"ERROR: {redact_text(str(exc))}"
         if not results:
             return f"No results for {query!r}. Try fewer or different words."
 
@@ -119,7 +120,7 @@ def _build_tools(
         try:
             document = await fetch(url, cache=cache, timeout=settings.request_timeout)
         except FetchError as exc:
-            return f"ERROR: {exc}"
+            return f"ERROR: {redact_text(str(exc))}"
 
         header = [
             f"URL: {document.final_url}",
@@ -151,7 +152,7 @@ def _build_tools(
         try:
             results = await backend.search(query, 5)
         except SearchError as exc:
-            return f"ERROR: {exc}"
+            return f"ERROR: {redact_text(str(exc))}"
         if not results:
             return f"ERROR: no search results for {query!r}"
 
@@ -163,7 +164,7 @@ def _build_tools(
                     result.url, cache=cache, timeout=settings.request_timeout
                 )
             except FetchError as exc:
-                failures.append(f"{result.url} -> {exc}")
+                failures.append(redact_text(f"{result.url} -> {exc}"))
                 continue
 
             window = relevant_window(

@@ -20,6 +20,8 @@ from typing import Any, Callable, Sequence, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
+from ..redaction import redact_text
+
 ToolFn = Callable[..., Any]
 
 _ARGS_HEADER = re.compile(r"^\s*(Args|Arguments|Parameters)\s*:\s*$", re.IGNORECASE)
@@ -177,7 +179,7 @@ def tool(
 # --------------------------------------------------------------------------- #
 def _error(message: str) -> str:
     """Tool failures become text the model can read and act on."""
-    return f"ERROR: {message}"
+    return f"ERROR: {redact_text(message)}"
 
 
 def _format_validation_error(exc: ValidationError, tool_obj: Tool) -> str:
