@@ -6,10 +6,15 @@ import json
 import pytest
 
 from research_agent.llm import LLMResponse, Message, Usage
+from research_agent.pricing import RunBudget
 from research_agent.structured import StructuredError, complete_json
+from research_agent.tracing import Tracer, TraceLLMClient
 
 
 class FakeClient:
+    name = "fake"
+    model = "fake"
+
     def __init__(
         self,
         replies: list[object],
@@ -28,6 +33,7 @@ class FakeClient:
         temperature=0.2,
         max_tokens=None,
         json_mode=False,
+        reasoning_effort=None,
     ):
         self.calls.append(
             {"messages": list(messages), "json_mode": json_mode, "max_tokens": max_tokens}
@@ -148,3 +154,33 @@ def test_truncated_json_retries_with_a_larger_budget():
 
     assert value == {"verdict": "ok"}
     assert [call["max_tokens"] for call in client.calls] == [100, 1000]
+
+
+def test_structured_retries_are_blocked_once_the_budget_cap_is_crossed():
+    inner = FakeClient(["not json", "not json", "not json"])
+    client = TraceLLMClient(inner)
+    tracer = Tracer("structured budget", budget=RunBudget(max_tokens=10))
+
+    with tracer.activate():
+        with pytest.raises(StructuredError) as info:
+            asyncio.run(
+                complete_json(client, MESSAGES, parse=parse, max_tokens=100)
+            )
+
+    assert len(inner.calls) == 1
+    assert "BudgetExceeded" in str(info.value)
+    assert tracer.usage().total_tokens == 15
+    assert len(tracer.llm_spans()) == 1
+
+
+def test_structured_error_redacts_provider_error_details():
+    secret = "hidden-token-123"
+    client = FakeClient(
+        [RuntimeError(f"Authorization: Bearer {secret}")] * 3
+    )
+
+    with pytest.raises(StructuredError) as info:
+        asyncio.run(complete_json(client, MESSAGES, parse=parse, max_tokens=100))
+
+    assert secret not in str(info.value)
+    assert "*" * len(secret) in str(info.value)

@@ -17,6 +17,7 @@ from typing import Any, Sequence
 
 import httpx
 
+from ..redaction import redact_text
 from .base import (
     LLMClient,
     LLMError,
@@ -121,7 +122,9 @@ class OllamaClient(LLMClient):
                     args = json.loads(args)
                 except json.JSONDecodeError as exc:
                     raise LLMError(
-                        f"model emitted unparseable tool arguments: {args!r}"
+                        redact_text(
+                            f"model emitted unparseable tool arguments: {args!r}"
+                        )
                     ) from exc
             if not isinstance(args, dict):
                 args = {}

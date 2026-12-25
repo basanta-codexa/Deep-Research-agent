@@ -12,6 +12,7 @@ from typing import Any, Sequence
 
 import httpx
 
+from ..redaction import redact_text, register_secret
 from .base import (
     LLMClient,
     LLMError,
@@ -47,6 +48,7 @@ class OpenAICompatClient(LLMClient):
     ) -> None:
         if not api_key:
             raise ValueError(f"{name}: an API key is required")
+        register_secret(api_key)
         self.name = name
         self.model = model
         self.max_retries = max_retries
@@ -137,7 +139,9 @@ class OpenAICompatClient(LLMClient):
         try:
             choice = data["choices"][0]
         except (KeyError, IndexError) as exc:
-            raise LLMError(f"unexpected response shape: {str(data)[:300]}") from exc
+            raise LLMError(
+                redact_text(f"unexpected response shape: {str(data)[:300]}")
+            ) from exc
 
         msg = choice.get("message") or {}
         tool_calls: list[ToolCall] = []
@@ -149,7 +153,9 @@ class OpenAICompatClient(LLMClient):
                     raw_args = json.loads(raw_args) if raw_args.strip() else {}
                 except json.JSONDecodeError as exc:
                     raise LLMError(
-                        f"model emitted unparseable tool arguments: {raw_args!r}"
+                        redact_text(
+                            f"model emitted unparseable tool arguments: {raw_args!r}"
+                        )
                     ) from exc
             if not isinstance(raw_args, dict):
                 raw_args = {}

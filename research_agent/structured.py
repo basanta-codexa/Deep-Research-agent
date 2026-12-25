@@ -25,6 +25,7 @@ import re
 from typing import Callable, Sequence, TypeVar
 
 from .llm import LLMClient, Message, Usage
+from .redaction import redact_text
 
 T = TypeVar("T")
 
@@ -99,7 +100,7 @@ async def complete_json(
                 json_mode=json_mode,
             )
         except Exception as exc:  # provider or transport failure
-            attempts.append(f"{label}: {type(exc).__name__}: {exc}")
+            attempts.append(redact_text(f"{label}: {type(exc).__name__}: {exc}"))
             last_error = exc
             continue
 
@@ -127,7 +128,9 @@ async def complete_json(
         try:
             return parse(content), usage
         except Exception as exc:  # the model answered, in the wrong shape
-            attempts.append(f"{label}: unparseable ({type(exc).__name__}: {exc})")
+            attempts.append(
+                redact_text(f"{label}: unparseable ({type(exc).__name__}: {exc})")
+            )
             last_error = exc
 
     error = StructuredError("; ".join(attempts) or "no attempts made")

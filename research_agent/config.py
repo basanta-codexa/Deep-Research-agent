@@ -9,9 +9,11 @@ different models in a loop.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
+
+from .redaction import redact_text, register_secret
 
 Provider = Literal["ollama", "groq", "openai", "openrouter"]
 
@@ -77,6 +79,16 @@ def _env_float(name: str, default: float) -> float:
         raise ValueError(f"{name} must be a number, got {raw!r}") from exc
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+
+
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None or raw == "":
@@ -89,7 +101,7 @@ class Settings:
     provider: Provider = "ollama"
     model: str = "qwen3.5:4b"
     base_url: str | None = None
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     temperature: float = 0.2
     max_tokens: int | None = None
     # Local reasoning models expose a "thinking" stream. Off by default:
@@ -107,6 +119,9 @@ class Settings:
     cache_ttl_s: int = 86_400
     request_timeout: float = 20.0
 
+    def __post_init__(self) -> None:
+        register_secret(self.api_key)
+
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv()
@@ -121,12 +136,12 @@ class Settings:
             base_url=os.getenv("RA_BASE_URL") or default_url,
             api_key=cls._resolve_api_key(provider),
             temperature=_env_float("RA_TEMPERATURE", 0.2),
-            max_tokens=int(os.getenv("RA_MAX_TOKENS") or 0) or None,
+            max_tokens=_env_int("RA_MAX_TOKENS", 0) or None,
             think=_env_bool("RA_THINK", False),
             judge_model=_env_str("RA_JUDGE_MODEL", default_judge),
-            num_ctx=int(os.getenv("RA_NUM_CTX") or 8192),
+            num_ctx=_env_int("RA_NUM_CTX", 8192),
             cache_path=_env_str("RA_CACHE_PATH", "cache/agent.sqlite3"),
-            cache_ttl_s=int(os.getenv("RA_CACHE_TTL") or 86_400),
+            cache_ttl_s=_env_int("RA_CACHE_TTL", 86_400),
             request_timeout=_env_float("RA_TIMEOUT", 20.0),
         )
 
@@ -157,7 +172,8 @@ class Settings:
     def safe_summary(self) -> str:
         """Loggable config. Never print the key itself."""
         key = "***" if self.api_key else "none"
+        base_url = redact_text(self.base_url) if self.base_url else self.base_url
         return (
             f"provider={self.provider} model={self.model} "
-            f"base_url={self.base_url} api_key={key}"
+            f"base_url={base_url} api_key={key}"
         )

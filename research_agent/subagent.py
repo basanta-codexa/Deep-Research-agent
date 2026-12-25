@@ -37,6 +37,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .agent import Agent
 from .llm import LLMClient, Message, Usage
 from .planning import SubQuestion
+from .redaction import redact_text
 from .structured import complete_json
 from .tools.registry import Tool
 from .tracing import span
@@ -172,7 +173,7 @@ def parse_output(text: str) -> tuple[SubAgentOutput | None, str | None]:
         try:
             return SubAgentOutput.model_validate_json(candidate), None
         except (ValidationError, ValueError) as exc:
-            last_error = str(exc)
+            last_error = redact_text(str(exc))
     return None, last_error
 
 
@@ -222,7 +223,7 @@ class SubAgent:
         try:
             agent_result = await agent.run(prompt)
         except Exception as exc:  # network, provider — never kill the batch
-            result.error = f"{type(exc).__name__}: {exc}"
+            result.error = redact_text(f"{type(exc).__name__}: {exc}")
             result.elapsed_s = time.perf_counter() - started
             return result
 
@@ -267,7 +268,7 @@ class SubAgent:
 
         if out is None:
             result.answer = agent_result.answer.strip()[:400]
-            result.gaps = [f"could not format findings: {error}"]
+            result.gaps = [redact_text(f"could not format findings: {error}")]
             return result
 
         result.answer = out.answer.strip()
@@ -306,7 +307,7 @@ class SubAgent:
         except Exception as exc:
             # Recover the tokens spent failing: the eval harness bills them.
             burned = getattr(exc, "usage", Usage())
-            return None, burned, f"{type(exc).__name__}: {exc}"
+            return None, burned, redact_text(f"{type(exc).__name__}: {exc}")
         return output, usage, None
 
 

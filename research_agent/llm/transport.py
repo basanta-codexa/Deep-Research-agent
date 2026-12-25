@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from ..redaction import redact_text
 from .base import LLMError, PermanentLLMError, TransientLLMError
 
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
@@ -38,7 +39,7 @@ async def post_json(
         else:
             if response.status_code in RETRYABLE_STATUS:
                 last_error = TransientLLMError(
-                    f"HTTP {response.status_code}: {response.text[:300]}"
+                    f"HTTP {response.status_code}: {redact_text(response.text)[:300]}"
                 )
                 header = response.headers.get("retry-after")
                 if header:
@@ -48,18 +49,20 @@ async def post_json(
                         retry_after = None
             elif response.status_code >= 400:
                 raise PermanentLLMError(
-                    f"HTTP {response.status_code}: {response.text[:500]}"
+                    f"HTTP {response.status_code}: {redact_text(response.text)[:500]}"
                 )
             else:
                 try:
                     data = response.json()
                 except ValueError as exc:
                     raise PermanentLLMError(
-                        f"expected JSON, got {response.text[:200]!r}"
+                        f"expected JSON, got {redact_text(response.text)[:200]!r}"
                     ) from exc
                 # Ollama: {"error": "..."}   OpenAI-style: {"error": {"message": ...}}
                 if isinstance(data, dict) and data.get("error"):
-                    raise PermanentLLMError(str(data["error"])[:500])
+                    raise PermanentLLMError(
+                        redact_text(str(data["error"]))[:500]
+                    )
                 return data
 
         if attempt < max_retries:
@@ -76,7 +79,9 @@ async def post_json(
             )
             await asyncio.sleep(delay)
 
-    detail = f": {last_error}" if last_error else ""
+    detail = f": {redact_text(str(last_error))}" if last_error else ""
     raise LLMError(
-        f"request to {path} failed after {max_retries + 1} attempts{detail}"
+        redact_text(
+            f"request to {path} failed after {max_retries + 1} attempts{detail}"
+        )
     ) from last_error

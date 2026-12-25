@@ -25,6 +25,7 @@ from .llm import LLMClient, Usage
 from .planning import Plan, Planner, SubQuestion
 from .pricing import RunBudget
 from .quality import QualityAssessment, add_quality_note, assess_quality
+from .redaction import redact_text
 from .retrieval.cache import CacheBackend
 from .subagent import ResearchBatch, ResearchOrchestrator
 from .tools.registry import Tool
@@ -398,9 +399,9 @@ class ResearchPipeline:
     def _fail(
         tracer: Tracer, result: PipelineResult, stage: str, exc: Exception
     ) -> PipelineResult:
-        message = f"{type(exc).__name__}: {exc}"
+        message = redact_text(f"{type(exc).__name__}: {exc}")
         result.stage_errors[stage] = message
-        result.error = f"{stage}: {message}"
+        result.error = redact_text(f"{stage}: {message}")
         # Inside the stage's `with` block, so this is the span that failed.
         current = tracer.current_span()
         if current is not None:
