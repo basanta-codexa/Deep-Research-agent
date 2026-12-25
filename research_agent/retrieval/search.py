@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from ddgs import DDGS
 
@@ -21,6 +22,18 @@ from .cache import CacheBackend
 
 class SearchError(Exception):
     """Backend refused or failed. Callers turn this into tool text."""
+
+
+def _is_http_url(url: object) -> bool:
+    """Only absolute http(s) URLs can be fetched or cited.
+
+    DuckDuckGo occasionally returns internal relative links such as
+    ``/go/v1/...``; those are not pages and waste a fetch attempt.
+    """
+    if not isinstance(url, str):
+        return False
+    parts = urlsplit(url.strip())
+    return parts.scheme in {"http", "https"} and bool(parts.netloc)
 
 
 @dataclass(slots=True)
@@ -83,16 +96,20 @@ class DuckDuckGoBackend:
         else:
             raise SearchError(f"search failed: {type(last).__name__}: {last}")
 
-        return [
-            SearchResult(
-                title=(row.get("title") or "").strip(),
-                url=row.get("href") or row.get("url") or "",
-                snippet=(row.get("body") or "").strip(),
-                rank=i + 1,
+        results: list[SearchResult] = []
+        for row in rows:
+            url = row.get("href") or row.get("url") or ""
+            if not _is_http_url(url):
+                continue
+            results.append(
+                SearchResult(
+                    title=(row.get("title") or "").strip(),
+                    url=url.strip(),
+                    snippet=(row.get("body") or "").strip(),
+                    rank=len(results) + 1,
+                )
             )
-            for i, row in enumerate(rows)
-            if row.get("href") or row.get("url")
-        ]
+        return results
 
 
 class CachedSearch:
@@ -110,10 +127,36 @@ class CachedSearch:
         key = f"search:{self.backend.name}:{max_results}:{query.strip().lower()}"
         cached = await self.cache.aget(key)
         if cached is not None:
-            return [SearchResult.from_dict(row) for row in cached]
+            cached_results = _usable_results(cached)
+            if cached_results:
+                return cached_results
+            # Empty or stale entries (for example old relative redirect links)
+            # should be refreshed instead of served again.
 
-        results = await self.backend.search(query, max_results)
-        await self.cache.aset(
-            key, [r.to_dict() for r in results], ttl_s=self.ttl_s
+        results = _usable_results(
+            await self.backend.search(query, max_results)
         )
+        if results:
+            await self.cache.aset(
+                key, [r.to_dict() for r in results], ttl_s=self.ttl_s
+            )
         return results
+
+
+def _usable_results(rows: object) -> list[SearchResult]:
+    """Parse cached/backend rows, dropping entries without a fetchable URL."""
+    if not isinstance(rows, list):
+        return []
+    results: list[SearchResult] = []
+    for row in rows:
+        if isinstance(row, SearchResult):
+            if _is_http_url(row.url):
+                results.append(row)
+            continue
+        if not isinstance(row, dict) or not _is_http_url(row.get("url")):
+            continue
+        try:
+            results.append(SearchResult.from_dict(row))
+        except (KeyError, TypeError):
+            continue
+    return results

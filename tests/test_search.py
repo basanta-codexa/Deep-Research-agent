@@ -109,6 +109,130 @@ def test_duckduckgo_backend_normalizes_rows_off_the_event_loop(monkeypatch):
     ]
 
 
+def test_duckduckgo_backend_drops_relative_and_non_http_urls(monkeypatch):
+    class FakeDDGS:
+        def __init__(self, *, timeout: int) -> None:
+            self.timeout = timeout
+
+        def text(self, query: str, *, max_results: int):
+            return [
+                {
+                    "title": "Redirect",
+                    "href": "/go/v1/AYiK2F1nA9Slay3EhAGI4dHVl",
+                    "body": "Internal redirect",
+                },
+                {
+                    "title": "Bad scheme",
+                    "href": "javascript:alert(1)",
+                    "body": "Not fetchable",
+                },
+                {
+                    "title": "Good",
+                    "href": "https://example.com/good",
+                    "body": "Usable",
+                },
+                {
+                    "title": "Messy",
+                    "href": "  https://example.com/messy  ",
+                    "body": "Also usable",
+                },
+            ]
+
+    monkeypatch.setattr(search_module, "DDGS", FakeDDGS)
+
+    results = asyncio.run(
+        DuckDuckGoBackend(timeout=7, retries=0).search("query", 4)
+    )
+
+    assert results == [
+        SearchResult("Good", "https://example.com/good", "Usable", 1),
+        SearchResult("Messy", "https://example.com/messy", "Also usable", 2),
+    ]
+
+
+def test_cached_search_does_not_cache_empty_results(tmp_path):
+    class EmptyBackend:
+        name = "empty"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def search(self, query: str, max_results: int = 5):
+            self.calls += 1
+            return []
+
+    async def scenario():
+        cache = Cache(tmp_path / "cache.sqlite3", ttl_s=60)
+        backend = EmptyBackend()
+        cached = CachedSearch(backend, cache, ttl_s=60)
+        first = await cached.search("nothing", 3)
+        second = await cached.search("nothing", 3)
+        stored = await cache.aget("search:empty:3:nothing")
+        return backend, first, second, stored
+
+    backend, first, second, stored = asyncio.run(scenario())
+
+    assert first == []
+    assert second == []
+    assert backend.calls == 2
+    assert stored is None
+
+
+def test_cached_search_refreshes_stale_invalid_url_entries(tmp_path):
+    class FreshBackend:
+        name = "fake"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def search(self, query: str, max_results: int = 5):
+            self.calls += 1
+            return [
+                SearchResult(
+                    title="Fresh",
+                    url="https://example.com/fresh",
+                    snippet="fresh snippet",
+                    rank=1,
+                )
+            ]
+
+    async def scenario():
+        cache = Cache(tmp_path / "cache.sqlite3", ttl_s=60)
+        key = "search:fake:3:gil"
+        await cache.aset(
+            key,
+            [
+                {
+                    "title": "Stale redirect",
+                    "url": "/go/v1/AYiK2F1nA9Slay3EhAGI4dHVl",
+                    "snippet": "old",
+                    "rank": 1,
+                }
+            ],
+            ttl_s=60,
+        )
+        backend = FreshBackend()
+        cached = CachedSearch(backend, cache, ttl_s=60)
+        results = await cached.search("gil", 3)
+        stored = await cache.aget(key)
+        return backend, results, stored
+
+    backend, results, stored = asyncio.run(scenario())
+
+    assert backend.calls == 1
+    assert results == [
+        SearchResult("Fresh", "https://example.com/fresh", "fresh snippet", 1)
+    ]
+    assert stored == [
+        {
+            "title": "Fresh",
+            "url": "https://example.com/fresh",
+            "snippet": "fresh snippet",
+            "rank": 1,
+        }
+    ]
+
+
 def test_duckduckgo_backend_wraps_failures_in_search_error(monkeypatch):
     class BrokenDDGS:
         def __init__(self, *, timeout: int) -> None:

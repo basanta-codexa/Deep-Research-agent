@@ -160,8 +160,8 @@ Pricing in `research_agent/pricing.py`: Ollama and Groq are treated as `$0` (fre
 ### Search
 
 - Interface: `SearchBackend` protocol with async `search(query, max_results)`.
-- Only implementation in application wiring: `DuckDuckGoBackend`, using synchronous `ddgs` in `asyncio.to_thread`, timeout from `RA_TIMEOUT` (default 20 s), one retry, raises `SearchError` on failure.
-- `CachedSearch` adds an async cache key: `search:{backend.name}:{max_results}:{query.strip().lower()}`. Its constructor defaults `ttl_s=3600`, and the tool factories do not pass `settings.cache_ttl_s`, so search results use a fixed 3600 s TTL.
+- Only implementation in application wiring: `DuckDuckGoBackend`, using synchronous `ddgs` in `asyncio.to_thread`, timeout from `RA_TIMEOUT` (default 20 s), one retry, raises `SearchError` on failure. Rows without an absolute `http(s)` URL (such as DuckDuckGo's internal relative `/go/v1/...` links) are dropped before fetching.
+- `CachedSearch` adds an async cache key: `search:{backend.name}:{max_results}:{query.strip().lower()}`. Its constructor defaults `ttl_s=3600`, and the tool factories do not pass `settings.cache_ttl_s`, so search results use a fixed 3600 s TTL. Empty result lists are not cached, and stale cached entries with non-`http(s)` URLs are refreshed.
 - `read_source` asks for 5 results, orders them by deterministic authority tier (primary/community before unknown/aggregator), tries up to five fetches, and returns the first extracted page window. `web_search` and `fetch_page` exist for top-level/demo agents but sub-agents only receive `read_source`.
 - `relevant_window` keeps the page head plus keyword-overlapping paragraphs up to a clamped budget (default 2600 chars, min 300, max 8000).
 

@@ -186,11 +186,14 @@ class SearchBackend(Protocol):
 - `DuckDuckGoBackend` defaults to name `duckduckgo`, timeout `20.0`, retries `1`.
   It runs the synchronous `ddgs` call off the event loop, retries with a short
   sleep, normalizes rows to `SearchResult` with 1-based rank, skips rows without
-  a URL, and wraps exhausted failures in `SearchError`.
+  an absolute `http(s)` URL (including DuckDuckGo's internal relative
+  `/go/v1/...` redirect links), and wraps exhausted failures in `SearchError`.
 - `CachedSearch` composes `name = f"{backend.name}+cache"` and caches under
   `search:{backend.name}:{max_results}:{query.strip().lower()}`. The default
   decorator TTL is `3600` seconds; current tool wiring constructs it without an
-  override, so `RA_CACHE_TTL` does not change search cache TTL.
+  override, so `RA_CACHE_TTL` does not change search cache TTL. Empty result
+  lists are not cached, and cached entries with non-`http(s)` URLs are treated
+  as misses and refreshed.
 
 ## Cache
 
