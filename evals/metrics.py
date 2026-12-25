@@ -16,6 +16,8 @@ import random
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
+from research_agent.redaction import redact_value
+
 JUDGED_VERDICTS = ("supported", "partial", "unsupported", "contradicted")
 BAD_SUPPORT = ("unsupported", "contradicted", "unjudged")
 
@@ -61,7 +63,7 @@ class RunRecord:
     timings: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return redact_value(asdict(self))
 
     @classmethod
     def from_dict(cls, payload: dict) -> "RunRecord":

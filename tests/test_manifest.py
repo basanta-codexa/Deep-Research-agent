@@ -73,6 +73,25 @@ def test_manifest_never_records_the_api_key(tmp_path):
     assert settings_snapshot(Settings())["api_key"] == "missing"
 
 
+def test_settings_snapshot_redacts_base_url_credentials_and_query_secrets():
+    base_url = "https://alice:hunter2@gateway.example/v1?api_key=querysecret123"
+    settings = Settings(
+        provider="openai",
+        model="gpt-4.1-mini",
+        base_url=base_url,
+        api_key="sk-manifestsecret123456",
+    )
+
+    snapshot = settings_snapshot(settings)
+    rendered = json.dumps(snapshot)
+
+    assert snapshot["api_key"] == "set"
+    assert snapshot["base_url"] == "https://" + "*" * 5 + ":" + "*" * 7 + "@gateway.example/v1?api_key=" + "*" * 14
+    assert len(snapshot["base_url"]) == len(base_url)
+    for secret in ("alice", "hunter2", "querysecret123", "sk-manifestsecret123456"):
+        assert secret not in rendered
+
+
 def test_repository_state_records_commit_branch_and_dirty_count(monkeypatch):
     responses = {
         "rev-parse HEAD": "abc123",

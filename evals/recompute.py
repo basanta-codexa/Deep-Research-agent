@@ -20,6 +20,8 @@ import json
 import sys
 from pathlib import Path
 
+from research_agent.redaction import redact_text, redact_value
+
 from .metrics import RunRecord, summarize, to_markdown
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -77,9 +79,10 @@ def main(argv: list[str] | None = None) -> int:
 
     payload["summary"] = summary
     path.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        json.dumps(redact_value(payload), indent=2, ensure_ascii=False),
+        encoding="utf-8",
     )
-    markdown = to_markdown(summary, title=f"Eval run {folder.name}")
+    markdown = redact_text(to_markdown(summary, title=f"Eval run {folder.name}"))
     (folder / "summary.md").write_text(markdown, encoding="utf-8")
     print(markdown)
     return 0

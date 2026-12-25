@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from research_agent.config import Settings
+from research_agent.redaction import redact_text, redact_value
 
 from .dataset import EvalItem, category_counts
 
@@ -122,7 +123,7 @@ def settings_snapshot(settings: Settings) -> dict[str, Any]:
         "provider": settings.provider,
         "model": settings.model,
         "judge_model": settings.judge_model or settings.model,
-        "base_url": settings.base_url,
+        "base_url": redact_text(settings.base_url) if settings.base_url else None,
         "temperature": settings.temperature,
         "max_tokens": settings.max_tokens,
         "think": settings.think,
@@ -200,4 +201,4 @@ def collect_manifest(
 
 
 def dumps(manifest: dict[str, Any]) -> str:
-    return json.dumps(manifest, indent=2, ensure_ascii=False)
+    return json.dumps(redact_value(manifest), indent=2, ensure_ascii=False)

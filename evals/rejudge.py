@@ -30,6 +30,7 @@ from typing import Any
 from research_agent.config import Settings
 from research_agent.evidence import EvidenceStore
 from research_agent.llm import Usage, create_client
+from research_agent.redaction import redact_text, redact_value
 from research_agent.verify import ClaimVerifier, VerificationReport
 
 from .harness import load_record
@@ -736,30 +737,32 @@ async def run(args: argparse.Namespace) -> int:
     if original_payload.get("manifest"):
         payload["manifest"] = original_payload["manifest"]
     (out_dir / "summary.json").write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        json.dumps(redact_value(payload), indent=2, ensure_ascii=False),
+        encoding="utf-8",
     )
     (out_dir / "rejudge.json").write_text(
         json.dumps(
-            {
-                "generated_at": stamp,
-                "source_run": str(run_dir),
-                "judge_model": judge_settings.model,
-                "original_summary": original,
-                "selection": summary["rejudge_selection"],
-                "summary": summary,
-                "details": details,
-                "errors": errors,
-            },
+            redact_value(
+                {
+                    "generated_at": stamp,
+                    "source_run": str(run_dir),
+                    "judge_model": judge_settings.model,
+                    "original_summary": original,
+                    "selection": summary["rejudge_selection"],
+                    "summary": summary,
+                    "details": details,
+                    "errors": errors,
+                }
+            ),
             indent=2,
             ensure_ascii=False,
         ),
         encoding="utf-8",
     )
-    (out_dir / "summary.md").write_text(
-        render_markdown(summary, original), encoding="utf-8"
-    )
+    markdown = redact_text(render_markdown(summary, original))
+    (out_dir / "summary.md").write_text(markdown, encoding="utf-8")
 
-    print("\n" + render_markdown(summary, original))
+    print("\n" + markdown)
     print(f"\nartifacts: {out_dir}")
     return 0
 

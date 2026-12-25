@@ -40,6 +40,7 @@ from research_agent.config import Settings
 from research_agent.evidence import EvidenceStore
 from research_agent.llm import LLMResponse, Message, Usage
 from research_agent.pipeline import PipelineResult
+from research_agent.planning import Plan, SubQuestion
 from research_agent.retrieval.cache import Cache, NullCache
 from research_agent.tracing import Tracer
 from research_agent.verify import Contradiction, VerificationReport
@@ -660,6 +661,88 @@ def test_write_artifacts_serialises_summary_records_and_dataset(tmp_path):
     assert json.loads(
         (tmp_path / "manifest.json").read_text(encoding="utf-8")
     ) == manifest
+
+
+def test_eval_artifacts_never_write_secrets(tmp_path):
+    secret = "sk-evalartifact123456"
+    item = make_item()
+    url = "https://example.com/fact?api_key=" + secret
+    store = EvidenceStore()
+    store.register_source(url, f"api_key={secret} supports the claim.")
+    evidence = store.add(f"claim with {secret}", f"api_key={secret} supports the claim.", url)
+    assert evidence is not None
+    evidence.support = "supported"
+
+    tracer = Tracer(f"question with {secret}")
+    with tracer.activate():
+        with tracer.span(f"span {secret}", kind="stage", note=f"Bearer {secret}") as span:
+            span.attributes["api_key"] = secret
+
+    result = PipelineResult(
+        question=f"question with {secret}",
+        store=store,
+        trace=tracer,
+        plan=Plan(
+            restated=f"question with {secret}",
+            sub_questions=[
+                SubQuestion(
+                    question=f"sub-question {index} {secret}",
+                    search_query=f"query {index} {secret}",
+                    why=f"reason {index} {secret}",
+                )
+                for index in range(3)
+            ],
+        ),
+        verification=VerificationReport(
+            contradictions=[
+                Contradiction(ids=["ev_11111111", "ev_22222222"], why=f"Bearer {secret}")
+            ]
+        ),
+    )
+    result.report = SimpleNamespace(markdown=f"# Report\n\nSecret test {secret}\n")
+    record = make_record(
+        item_id=item.id,
+        question=item.question,
+        error=f"plan: api_key={secret}",
+        stage_errors={"plan": f"Authorization: Bearer {secret}"},
+    )
+
+    write_item(tmp_path, item, result, record)
+
+    folder = tmp_path / item.id
+    files = [path for path in folder.rglob("*") if path.is_file()]
+    assert {path.name for path in files} >= {
+        "report.md",
+        "evidence.json",
+        "conflicts.json",
+        "plan.json",
+        "trace.json",
+        "trace.html",
+        "record.json",
+    }
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        assert secret not in text, path.name
+    assert "*" * len(secret) in (folder / "report.md").read_text(encoding="utf-8")
+
+
+def test_write_json_redacts_secrets_before_writing(tmp_path):
+    secret = "sk-evaljson123456"
+    path = tmp_path / "payload.json"
+
+    _write_json(
+        path,
+        {
+            "api_key": secret,
+            "error": f"Authorization: Bearer {secret}",
+            "safe": "visible",
+        },
+    )
+
+    text = path.read_text(encoding="utf-8")
+    assert secret not in text
+    assert "*" * len(secret) in text
+    assert json.loads(text)["safe"] == "visible"
 
 
 # --------------------------------------------------------------------------- #

@@ -24,6 +24,7 @@ from pathlib import Path
 from research_agent.config import Settings
 from research_agent.llm import Message, create_client
 from research_agent.pipeline import PipelineConfig, PipelineResult, ResearchPipeline
+from research_agent.redaction import redact_text
 from research_agent.retrieval.cache import Cache, NullCache
 from research_agent.tools.web import make_subagent_tools
 
@@ -186,7 +187,9 @@ async def preflight(settings: Settings, *, check_judge: bool = True) -> int:
                     max_tokens=16,
                 )
             except Exception as exc:
-                print(f"preflight {model}: FAIL {type(exc).__name__}: {exc}")
+                print(
+                    redact_text(f"preflight {model}: FAIL {type(exc).__name__}: {exc}")
+                )
                 return 2
             print(
                 f"preflight {model}: ok "
@@ -194,7 +197,7 @@ async def preflight(settings: Settings, *, check_judge: bool = True) -> int:
             )
         return 0
     except Exception as exc:
-        print(f"preflight setup: FAIL {type(exc).__name__}: {exc}")
+        print(redact_text(f"preflight setup: FAIL {type(exc).__name__}: {exc}"))
         return 2
     finally:
         for client in clients:
@@ -246,7 +249,7 @@ def print_record(
         flush=True,
     )
     if not record.ok and record.error:
-        print(f"        {record.error[:140]}", flush=True)
+        print(f"        {redact_text(record.error[:140])}", flush=True)
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -324,7 +327,7 @@ async def run(args: argparse.Namespace) -> int:
             write_item(out_dir, item, result, record)
             if provider_unavailable(record):
                 aborted = record.error or "provider unavailable"
-                print(f"        aborting: {aborted[:160]}", flush=True)
+                print(f"        aborting: {redact_text(aborted[:160])}", flush=True)
                 break
     finally:
         await pipeline.client.aclose()
@@ -349,7 +352,7 @@ async def run(args: argparse.Namespace) -> int:
         summary["cache_stats"] = cache.stats()
     if aborted is not None:
         summary["aborted"] = True
-        summary["aborted_reason"] = aborted[:300]
+        summary["aborted_reason"] = redact_text(aborted[:300])
 
     manifest = collect_manifest(
         settings=settings,
@@ -361,11 +364,10 @@ async def run(args: argparse.Namespace) -> int:
     write_artifacts(
         out_dir, items, records, results, summary, manifest=manifest
     )
-    (out_dir / "summary.md").write_text(
-        to_markdown(summary, title=f"Eval run {stamp}"), encoding="utf-8"
-    )
+    markdown = redact_text(to_markdown(summary, title=f"Eval run {stamp}"))
+    (out_dir / "summary.md").write_text(markdown, encoding="utf-8")
 
-    print("\n" + to_markdown(summary, title="Summary"))
+    print("\n" + redact_text(to_markdown(summary, title="Summary")))
     if args.resume:
         print(f"resumed:     {skipped} kept, {len(records) - skipped} run")
     print(f"\nwall clock: {elapsed:.1f}s")
@@ -385,7 +387,7 @@ async def run(args: argparse.Namespace) -> int:
         f"dataset {manifest['dataset']['sha256'][:12]}"
     )
     if aborted is not None:
-        print(f"aborted:    {aborted[:300]}")
+        print(f"aborted:    {redact_text(aborted[:300])}")
         return 2
     return 0 if summary["success_rate"] > 0 else 1
 

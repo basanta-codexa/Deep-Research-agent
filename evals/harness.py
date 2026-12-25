@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from research_agent.pipeline import PipelineResult, ResearchPipeline
+from research_agent.redaction import redact_text, redact_value
 
 from .dataset import EvalItem
 from .metrics import BAD_SUPPORT, RunRecord
@@ -171,7 +172,7 @@ def _write_json(path: Path, payload: dict) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    text = json.dumps(redact_value(payload), indent=2, ensure_ascii=False)
     for attempt in range(5):
         try:
             temporary.write_text(text, encoding="utf-8")
@@ -216,7 +217,9 @@ def write_item(
     folder = directory / item.id
     folder.mkdir(parents=True, exist_ok=True)
     if result.report is not None:
-        (folder / "report.md").write_text(result.report.markdown, encoding="utf-8")
+        (folder / "report.md").write_text(
+            redact_text(result.report.markdown), encoding="utf-8"
+        )
     if len(result.store):
         result.store.save(folder / "evidence.json")
     if result.verification is not None and result.verification.contradictions:
@@ -225,11 +228,17 @@ def write_item(
             for conflict in result.verification.contradictions
         ]
         (folder / "conflicts.json").write_text(
-            json.dumps(conflicts, indent=2, ensure_ascii=False), encoding="utf-8"
+            json.dumps(redact_value(conflicts), indent=2, ensure_ascii=False),
+            encoding="utf-8",
         )
     if result.plan is not None:
         (folder / "plan.json").write_text(
-            result.plan.model_dump_json(indent=2), encoding="utf-8"
+            json.dumps(
+                redact_value(result.plan.model_dump()),
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
         )
     if result.trace is not None:
         result.trace.save(folder / "trace.json")
@@ -256,10 +265,12 @@ def write_artifacts(
     if manifest is not None:
         payload["manifest"] = manifest
         (directory / "manifest.json").write_text(
-            json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+            json.dumps(redact_value(manifest), indent=2, ensure_ascii=False),
+            encoding="utf-8",
         )
     (directory / "summary.json").write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        json.dumps(redact_value(payload), indent=2, ensure_ascii=False),
+        encoding="utf-8",
     )
 
     records_by_id = {record.item_id: record for record in records}
