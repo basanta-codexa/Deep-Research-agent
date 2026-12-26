@@ -11,6 +11,7 @@ from research_agent.evidence import EvidenceStore
 from research_agent.pipeline import PipelineResult
 from research_agent.tracing import Tracer
 from research_agent.writer import Problem, Report
+from web.adaptive_events import adaptive_events
 from web.events import sse, span_payload, stream_run
 
 URL = "https://example.com/gil"
@@ -323,3 +324,341 @@ def test_stream_run_redacts_failed_report_stage_errors_and_logs(caplog):
     for record in caplog.records:
         assert secret not in record.getMessage()
         assert secret not in str(record.args)
+
+
+# --------------------------------------------------------------------------- #
+# Phase 2 adaptive SSE events
+# --------------------------------------------------------------------------- #
+ADAPTIVE_EVENT_TYPES = {"round", "coverage", "follow_up", "stop"}
+
+
+def test_adaptive_events_ignore_unrelated_and_malformed_spans():
+    assert adaptive_events({"name": "plan", "phase": "end", "attributes": {}}) == []
+    assert adaptive_events({"name": "research_round", "phase": "start"}) == []
+    assert (
+        adaptive_events(
+            {
+                "name": "research_round",
+                "phase": "end",
+                "attributes": {"results": -1},
+            }
+        )
+        == []
+    )
+    # Old one-shot research spans have no adaptive stop attributes.
+    assert (
+        adaptive_events(
+            {
+                "name": "research",
+                "phase": "end",
+                "attributes": {"questions": 3, "findings": 9},
+            }
+        )
+        == []
+    )
+
+
+def test_adaptive_round_event_is_bounded_and_redacted():
+    secret = "sk-adaptiveround123456"
+    long_gap = "gap " * 200
+    event = adaptive_events(
+        {
+            "name": "research_round",
+            "phase": "end",
+            "attributes": {
+                "round_id": "round_1",
+                "round_number": 1,
+                "round_kind": "initial",
+                "task_count": 2,
+                "task_ids": [f"sq_{i}" for i in range(12)],
+                "tasks": [
+                    {
+                        "task_id": f"sq_{i}",
+                        "question": f"Question {i} api_key={secret}",
+                        "search_query": f"query {i}",
+                        "why": "why " * 200,
+                        "kind": "initial",
+                    }
+                    for i in range(12)
+                ],
+                "status": "completed",
+                "terminal_reason": "continued",
+                "results": 2,
+                "new_sources": 2,
+                "new_evidence": 2,
+                "coverage_sufficient": False,
+                "unresolved_gaps": 1,
+                "elapsed_s": 0.4,
+                "gaps": [long_gap] * 12,
+            },
+        }
+    )
+    assert len(event) == 1
+    payload = event[0]
+    assert payload["type"] == "round"
+    assert payload["phase"] == "end"
+    assert payload["round_id"] == "round_1"
+    assert payload["round_number"] == 1
+    assert payload["kind"] == "initial"
+    assert payload["coverage_sufficient"] is False
+    assert payload["unresolved_gaps"] == 1
+    assert len(payload["task_ids"]) == 8
+    assert len(payload["tasks"]) == 8
+    assert len(payload["gaps"]) == 8
+    assert all(len(gap) <= 240 for gap in payload["gaps"])
+    assert all(len(task["why"]) <= 240 for task in payload["tasks"])
+    rendered = json.dumps(payload)
+    assert secret not in rendered
+    assert "*" * len(secret) in rendered
+
+
+def test_adaptive_coverage_followup_and_stop_events_are_schema_valid():
+    coverage = adaptive_events(
+        {
+            "name": "coverage_assessment",
+            "phase": "end",
+            "attributes": {
+                "round_number": 2,
+                "sufficient": False,
+                "coverage_ratio": 0.6667,
+                "covered_count": 2,
+                "total_subquestions": 3,
+                "covered_subquestions": ["a", "b"],
+                "uncovered_subquestions": ["c"],
+                "citable_claims": 4,
+                "verified_claims": 5,
+                "distinct_sources": 4,
+                "distinct_domains": 2,
+                "unsupported_claims": 1,
+                "partial_claims": 1,
+                "open_gaps": ["gap one"],
+                "missing_perspectives": ["only one domain covers a"],
+                "insufficient_reasons": ["1 open research gap(s)"],
+            },
+        }
+    )
+    assert len(coverage) == 1
+    assert coverage[0]["type"] == "coverage"
+    assert coverage[0]["round_number"] == 2
+    assert coverage[0]["sufficient"] is False
+    assert coverage[0]["open_gaps"] == ["gap one"]
+
+    follow_up = adaptive_events(
+        {
+            "name": "follow_up_planning",
+            "phase": "end",
+            "attributes": {
+                "round_number": 1,
+                "decision": "continue",
+                "proposed": 4,
+                "accepted": 2,
+                "rejected": 2,
+                "duplicates": 1,
+                "capped": 0,
+                "rejection_reasons": {"duplicate_query": 1, "untraceable_gap": 1},
+                "tasks": [
+                    {
+                        "task_id": f"fu_r1_{i}",
+                        "parent_subquestion_id": "sq_1",
+                        "parent_subquestion": "What does alpha do?",
+                        "objective": f"Investigate gap {i}",
+                        "search_query": f"query {i}",
+                        "reason": "gap",
+                        "gap": f"gap {i}",
+                        "expected_evidence": "independent docs",
+                        "priority": 20 if i == 0 else 0,
+                        "originating_round": 1,
+                        "evidence_id": None,
+                    }
+                    for i in range(10)
+                ],
+            },
+        }
+    )
+    assert len(follow_up) == 1
+    follow_payload = follow_up[0]
+    assert follow_payload["type"] == "follow_up"
+    assert follow_payload["decision"] == "continue"
+    assert follow_payload["accepted"] == 2
+    assert follow_payload["rejection_reasons"] == {
+        "duplicate_query": 1,
+        "untraceable_gap": 1,
+    }
+    assert len(follow_payload["tasks"]) == 8
+    assert follow_payload["tasks"][0]["priority"] == 5
+    assert follow_payload["tasks"][1]["priority"] == 1
+
+    stop = adaptive_events(
+        {
+            "name": "research",
+            "phase": "end",
+            "attributes": {
+                "adaptive": True,
+                "stop_reason": "source_limit",
+                "stop_label": "unique source limit reached",
+                "stop_detail": "unique source limit reached: 30/30",
+                "complete": False,
+                "partial": True,
+                "rounds_executed": 2,
+                "retrieval": {
+                    "fetches": 30,
+                    "unique_sources": 30,
+                    "max_sources": 30,
+                    "max_fetches": 40,
+                    "max_per_domain": 5,
+                    "duplicate_urls": 2,
+                    "duplicate_content": 1,
+                    "blocked_fetches": 3,
+                    "limit_hit": "source_limit",
+                },
+            },
+        }
+    )
+    assert len(stop) == 1
+    stop_payload = stop[0]
+    assert stop_payload["type"] == "stop"
+    assert stop_payload["stop_reason"] == "source_limit"
+    assert stop_payload["partial"] is True
+    assert stop_payload["rounds_executed"] == 2
+    assert stop_payload["unique_sources"] == 30
+    assert stop_payload["max_sources"] == 30
+    assert stop_payload["blocked_fetches"] == 3
+    assert stop_payload["limit_hit"] == "source_limit"
+
+
+def test_adaptive_sse_events_follow_their_spans_in_order():
+    class AdaptivePipeline(FakePipeline):
+        async def run(self, question: str, *, tracer: Tracer | None = None, **_: Any):
+            assert tracer is not None
+            with tracer.activate():
+                with tracer.span("pipeline", kind="pipeline"):
+                    with tracer.span("research", kind="stage") as research:
+                        with tracer.span(
+                            "research_round",
+                            kind="stage",
+                            round_id="round_1",
+                            round_number=1,
+                            round_kind="initial",
+                            task_count=1,
+                            task_ids=["sq_1"],
+                            tasks=[
+                                {
+                                    "task_id": "sq_1",
+                                    "question": "What is the GIL?",
+                                    "search_query": "gil definition",
+                                    "why": "definition",
+                                    "kind": "initial",
+                                }
+                            ],
+                        ) as round_span:
+                            with tracer.span(
+                                "coverage_assessment", kind="stage", round_number=1
+                            ) as coverage:
+                                coverage.attributes.update(
+                                    {
+                                        "round_number": 1,
+                                        "sufficient": True,
+                                        "coverage_ratio": 1.0,
+                                        "covered_count": 1,
+                                        "total_subquestions": 1,
+                                        "covered_subquestions": ["What is the GIL?"],
+                                        "citable_claims": 1,
+                                    }
+                                )
+                            with tracer.span(
+                                "follow_up_planning",
+                                kind="stage",
+                                round_number=1,
+                                max_tasks=3,
+                            ) as planning:
+                                planning.attributes.update(
+                                    {
+                                        "decision": "no_useful_followups",
+                                        "proposed": 0,
+                                        "accepted": 0,
+                                        "rejected": 0,
+                                    }
+                                )
+                            round_span.attributes.update(
+                                {
+                                    "status": "completed",
+                                    "terminal_reason": "coverage_sufficient",
+                                    "results": 1,
+                                    "new_sources": 1,
+                                    "new_evidence": 1,
+                                }
+                            )
+                        research.attributes.update(
+                            {
+                                "adaptive": True,
+                                "rounds": 1,
+                                "rounds_executed": 1,
+                                "stop_reason": "coverage_sufficient",
+                                "stop_label": "coverage sufficient",
+                                "complete": True,
+                                "partial": False,
+                                "retrieval": {
+                                    "fetches": 1,
+                                    "unique_sources": 1,
+                                    "max_sources": 30,
+                                    "max_fetches": 40,
+                                    "max_per_domain": 5,
+                                },
+                            }
+                        )
+            return make_result(question)
+
+    frames = asyncio.run(collect(AdaptivePipeline()))
+    events = parse(frames)
+    types = [event for event, _ in events]
+    for adaptive_type in ADAPTIVE_EVENT_TYPES:
+        assert adaptive_type in types
+
+    # Each adaptive event immediately follows its matching span event.
+    expected_span = {
+        "round": ("research_round", {"start", "end"}),
+        "coverage": ("coverage_assessment", {"end"}),
+        "follow_up": ("follow_up_planning", {"end"}),
+        "stop": ("research", {"end"}),
+    }
+    adaptive_indexes = [
+        index
+        for index, (event, _) in enumerate(events)
+        if event in ADAPTIVE_EVENT_TYPES
+    ]
+    assert [events[index][0] for index in adaptive_indexes] == [
+        "round",
+        "coverage",
+        "follow_up",
+        "round",
+        "stop",
+    ]
+    for index in adaptive_indexes:
+        event, payload = events[index]
+        span_event, span = events[index - 1]
+        assert span_event == "span"
+        expected_name, expected_phases = expected_span[event]
+        assert span["name"] == expected_name
+        assert span["phase"] in expected_phases
+        assert payload["type"] == event
+
+    round_starts = [
+        payload
+        for event, payload in events
+        if event == "round" and payload["phase"] == "start"
+    ]
+    assert len(round_starts) == 1
+    assert round_starts[0]["round_id"] == "round_1"
+    round_ends = [
+        payload
+        for event, payload in events
+        if event == "round" and payload["phase"] == "end"
+    ]
+    assert round_ends[0]["terminal_reason"] == "coverage_sufficient"
+    stop = next(payload for event, payload in events if event == "stop")
+    assert stop["stop_reason"] == "coverage_sufficient"
+    assert stop["complete"] is True
+
+    plain_frames = asyncio.run(collect(FakePipeline()))
+    plain_types = {event for event, _ in parse(plain_frames)}
+    assert plain_types.isdisjoint(ADAPTIVE_EVENT_TYPES)

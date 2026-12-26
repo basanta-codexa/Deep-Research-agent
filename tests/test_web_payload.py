@@ -5,8 +5,15 @@ import json
 import pytest
 
 from research_agent.evidence import EvidenceStore
+from research_agent.llm import Usage
 from research_agent.pipeline import PipelineResult
 from research_agent.quality import QualityAssessment
+from research_agent.research_loop import (
+    CoverageAssessment,
+    ResearchContext,
+    ResearchLoopResult,
+    ResearchRound,
+)
 from research_agent.verify import Contradiction, VerificationReport
 from research_agent.writer import Report
 from web.payload import build_payload
@@ -254,3 +261,94 @@ def test_payload_surfaces_quality_status_for_the_ui():
     assert payload["stats"]["quality_limited"] is True
     assert payload["stats"]["low_confidence_citations"] == 1
     assert payload["stats"]["subquestion_coverage"] == 0.5
+
+
+def _attach_adaptive_research(result: PipelineResult) -> None:
+    from research_agent.planning import Plan, SubQuestion
+
+    plan = Plan(
+        restated=result.question,
+        sub_questions=[
+            SubQuestion(
+                question=f"Sub-question {index} about the GIL?",
+                search_query=f"gil question {index}",
+                why="test",
+            )
+            for index in range(3)
+        ],
+    )
+    coverage = CoverageAssessment(
+        round_number=2,
+        subquestion_coverage={"Sub-question 0 about the GIL?": 1},
+        covered_subquestions=["Sub-question 0 about the GIL?"],
+        coverage_ratio=1.0,
+        citable_claims=1,
+        verified_claims=1,
+        distinct_sources=1,
+        distinct_domains=1,
+        open_gaps=["alpha gap"],
+        insufficient_reasons=["1 open research gap(s): alpha gap"],
+        sufficient=False,
+    )
+    research_round = ResearchRound(
+        round_id="round_2",
+        number=2,
+        kind="follow_up",
+        started_at="2026-01-01T00:00:01+00:00",
+        ended_at="2026-01-01T00:00:02+00:00",
+        task_ids=["fu_r1_1"],
+        elapsed_s=0.2,
+        new_sources=1,
+        new_evidence=1,
+        coverage=coverage,
+        status="completed",
+        terminal_reason="max_rounds",
+    )
+    context = ResearchContext(
+        question=result.question,
+        plan=plan,
+        gaps=["alpha gap"],
+    )
+    result.research = ResearchLoopResult(
+        rounds=[research_round],
+        store=result.store,
+        context=context,
+        coverage_history=[coverage],
+        stop_reason="max_rounds",
+        stop_detail="reached 2 round(s); 1 open research gap(s): alpha gap",
+        usage=Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        retrieval={"fetches": 2, "unique_sources": 1},
+    )
+
+
+def test_payload_reports_one_shot_and_adaptive_summaries():
+    plain, _ = _result()
+    plain_payload = build_payload(plain)
+    assert plain_payload["research"] is None
+    assert plain_payload["stats"]["adaptive_research"] is False
+    assert plain_payload["stats"]["research_stop_reason"] is None
+    assert plain_payload["stats"]["research_complete"] is True
+    assert plain_payload["stats"]["research_rounds"] == 0
+
+    adaptive, _ = _result()
+    _attach_adaptive_research(adaptive)
+    payload = build_payload(adaptive)
+
+    research = payload["research"]
+    assert research is not None
+    assert research["stop_reason"] == "max_rounds"
+    assert research["partial"] is True
+    assert research["complete"] is False
+    assert research["rounds_executed"] == 1
+    assert research["rounds"][0]["round_id"] == "round_2"
+    assert research["rounds"][0]["kind"] == "follow_up"
+    assert research["rounds"][0]["terminal_reason"] == "max_rounds"
+    assert research["latest_coverage"]["sufficient"] is False
+    assert research["latest_coverage"]["open_gaps"] == ["alpha gap"]
+    assert research["usage"]["total"] == 15
+    assert research["retrieval"]["unique_sources"] == 1
+
+    assert payload["stats"]["adaptive_research"] is True
+    assert payload["stats"]["research_stop_reason"] == "max_rounds"
+    assert payload["stats"]["research_complete"] is False
+    assert payload["stats"]["research_rounds"] == 1

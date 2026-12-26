@@ -34,6 +34,7 @@ from research_agent.pipeline import ResearchPipeline
 from research_agent.redaction import redact_text, redact_value
 from research_agent.tracing import Span, Tracer
 
+from .adaptive_events import adaptive_events
 from .payload import build_payload
 
 DEFAULT_TIMEOUT_S = 360.0
@@ -133,6 +134,8 @@ async def stream_run(
 
             if kind == "span":
                 yield sse(payload)
+                for extra in adaptive_events(payload):
+                    yield sse(extra)
                 continue
             if kind == "error":
                 yield sse(

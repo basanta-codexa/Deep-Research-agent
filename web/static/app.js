@@ -11,12 +11,23 @@ const STAGE_LABELS = {
   write: "Writing the report",
 };
 
+// Adaptive research spans are represented by dedicated round/coverage/
+// follow_up/stop events; skip the generic stage card for them.
+const RESEARCH_INTERNAL_SPANS = new Set([
+  "research_round",
+  "coverage_assessment",
+  "follow_up_planning",
+]);
+
 const state = {
   running: false,
   startedAt: 0,
   timer: null,
   currentStage: null,
   spans: new Map(),
+  rounds: new Map(),
+  currentRound: 0,
+  lastCoverage: null,
   subagents: 0,
   llmCalls: 0,
   tokens: 0,
@@ -45,6 +56,11 @@ const els = {
   statTokens: $("#stat-tokens"),
   statCost: $("#stat-cost"),
   rail: $("#rail"),
+  researchPanel: $("#research-panel"),
+  researchRound: $("#research-round"),
+  researchState: $("#research-state"),
+  researchDetail: $("#research-detail"),
+  researchGaps: $("#research-gaps"),
   timeline: $("#timeline"),
   error: $("#run-error"),
   report: $("#report"),
@@ -263,6 +279,18 @@ function dispatch(frame) {
   if (event === "span") {
     state.lastEvent = `${payload.kind} ${payload.name || ""}`.trim();
     handleSpan(payload);
+  } else if (event === "round") {
+    state.lastEvent = `round ${payload.round_number || ""}`.trim();
+    handleRound(payload);
+  } else if (event === "coverage") {
+    state.lastEvent = "coverage";
+    handleCoverage(payload);
+  } else if (event === "follow_up") {
+    state.lastEvent = "follow_up";
+    handleFollowUp(payload);
+  } else if (event === "stop") {
+    state.lastEvent = `stop ${payload.stop_reason || ""}`.trim();
+    handleResearchStop(payload);
   } else if (event === "report") {
     state.lastEvent = "report";
     renderReport(payload.data);
@@ -298,6 +326,7 @@ function handleSpan(payload) {
   }
 
   if (span.kind === "stage") {
+    if (RESEARCH_INTERNAL_SPANS.has(span.name)) return;
     if (span.phase === "start") stageStart(span);
     else stageEnd(span);
     return;
@@ -311,6 +340,212 @@ function handleSpan(payload) {
     if (span.phase === "start") toolStart(span);
     else toolEnd(span);
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* adaptive research events                                            */
+/* ------------------------------------------------------------------ */
+function showResearchPanel() {
+  if (els.researchPanel) els.researchPanel.hidden = false;
+}
+
+function setResearchPanel({ round, state, detail, gaps, complete }) {
+  showResearchPanel();
+  if (round != null) els.researchRound.textContent = round;
+  if (state != null) els.researchState.textContent = state;
+  if (detail !== undefined) {
+    els.researchDetail.hidden = !detail;
+    els.researchDetail.textContent = detail || "";
+  }
+  if (gaps !== undefined) {
+    els.researchGaps.innerHTML = "";
+    if (Array.isArray(gaps) && gaps.length) {
+      for (const gap of gaps) {
+        const item = document.createElement("li");
+        item.textContent = gap;
+        els.researchGaps.append(item);
+      }
+      els.researchGaps.hidden = false;
+    } else {
+      els.researchGaps.hidden = true;
+    }
+  }
+  if (complete === true) {
+    els.researchPanel.classList.remove("partial");
+    els.researchPanel.classList.add("complete");
+  } else if (complete === false) {
+    els.researchPanel.classList.remove("complete");
+    els.researchPanel.classList.add("partial");
+  } else {
+    els.researchPanel.classList.remove("complete", "partial");
+  }
+}
+
+function handleRound(payload) {
+  const number = payload.round_number || 0;
+  const kind = payload.kind === "follow_up" ? "follow-up" : payload.kind || "initial";
+  const roundKey = payload.round_id || `round_${number}`;
+  if (payload.phase === "start") {
+    state.currentRound = number;
+    setResearchPanel({
+      round: `Round ${number} · ${kind}`,
+      state: "researching…",
+      detail: "",
+      gaps: [],
+    });
+    const card = makeEvent("round", `Round ${number} · ${kind} research`);
+    card.sub.hidden = false;
+    const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+    const queries = tasks
+      .map((task) => task.search_query || task.question || "")
+      .filter(Boolean);
+    card.sub.textContent = queries.length ? queries.slice(0, 4).join(" · ") : "working…";
+    card.root.dataset.roundId = roundKey;
+    state.rounds.set(roundKey, card);
+    appendEvent(card);
+    return;
+  }
+
+  const card = state.rounds.get(roundKey);
+  if (card) {
+    const failed = payload.status === "provider_error";
+    card.icon.className = `icon ${failed ? "warn" : "check"}`;
+    card.side.textContent =
+      payload.elapsed_s != null ? formatDuration(payload.elapsed_s * 1000) : "";
+    const bits = [];
+    if (payload.results != null) bits.push(plural(payload.results, "task"));
+    if (payload.new_sources) bits.push(`${plural(payload.new_sources, "new source")}`);
+    if (payload.new_evidence) bits.push(`${plural(payload.new_evidence, "new quote")}`);
+    if (payload.duplicate_sources) {
+      bits.push(`${payload.duplicate_sources} duplicate source(s)`);
+    }
+    if (payload.new_gaps && payload.new_gaps.length) {
+      bits.push(plural(payload.new_gaps.length, "new gap"));
+    }
+    card.sub.textContent = bits.join(" · ") || "round complete";
+
+    const gaps = Array.isArray(payload.gaps) ? payload.gaps : [];
+    if (gaps.length) {
+      const list = document.createElement("ul");
+      list.className = "questions";
+      for (const gap of gaps.slice(0, 4)) {
+        const item = document.createElement("li");
+        item.textContent = gap;
+        list.append(item);
+      }
+      card.body.append(list);
+    }
+  }
+
+  let stateText = "round complete";
+  if (payload.status === "budget_exhausted") {
+    stateText = "round ended at a research limit";
+  } else if (payload.status === "provider_error") {
+    stateText = "round ended with a provider error";
+  } else if (payload.terminal_reason && payload.terminal_reason !== "continued") {
+    stateText = `stopped: ${humanReason(payload.terminal_reason)}`;
+  } else if (payload.terminal_reason === "continued") {
+    stateText = "continuing: coverage gaps remain";
+  }
+  setResearchPanel({
+    round: `Round ${number} · ${kind}`,
+    state: stateText,
+    detail: payload.stop_detail || "",
+  });
+}
+
+function handleCoverage(payload) {
+  state.lastCoverage = payload;
+  const covered = `${payload.covered_count || 0}/${payload.total_subquestions || 0} sub-questions covered`;
+  const evidence = `${plural(payload.citable_claims || 0, "citable claim")} from ${plural(payload.distinct_sources || 0, "source")}`;
+  const reasons = Array.isArray(payload.insufficient_reasons)
+    ? payload.insufficient_reasons
+    : [];
+  const openGaps = Array.isArray(payload.open_gaps) ? payload.open_gaps : [];
+  const missing = Array.isArray(payload.missing_perspectives)
+    ? payload.missing_perspectives
+    : [];
+  const details = [
+    ...reasons,
+    ...openGaps.map((gap) => `open gap: ${gap}`),
+    ...missing,
+  ];
+  setResearchPanel({
+    round: payload.round_number
+      ? `Round ${payload.round_number}`
+      : undefined,
+    state: payload.sufficient
+      ? `coverage sufficient · ${covered}`
+      : `more evidence needed · ${covered}`,
+    detail: details.length ? details.slice(0, 4).join("; ") : evidence,
+  });
+}
+
+function handleFollowUp(payload) {
+  const tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+  if (payload.decision === "continue" && tasks.length) {
+    const gaps = tasks.map((task) => {
+      const reason = task.reason || "gap";
+      const gap = task.gap || task.objective || "untitled gap";
+      const query = task.search_query ? ` → search: ${task.search_query}` : "";
+      return `${reason} — ${gap}${query}`;
+    });
+    const dropped = [];
+    if (payload.duplicates) dropped.push(`${payload.duplicates} duplicate(s)`);
+    if (payload.capped) dropped.push(`${payload.capped} over cap`);
+    if (payload.rejected) dropped.push(`${payload.rejected} rejected`);
+    setResearchPanel({
+      state: `continuing with ${plural(payload.accepted || tasks.length, "follow-up task")}`,
+      detail: dropped.length ? `rejected follow-up proposals: ${dropped.join(", ")}` : "",
+      gaps,
+    });
+  } else {
+    setResearchPanel({
+      state: payload.decision
+        ? `stopped: ${humanReason(payload.decision)}`
+        : "stopped: no useful follow-ups",
+      detail: payload.error || "",
+      gaps: [],
+    });
+  }
+}
+
+function handleResearchStop(payload) {
+  const label = payload.stop_label || humanReason(payload.stop_reason || "stopped");
+  setResearchPanel({
+    round: `${plural(payload.rounds_executed || 0, "round")} completed`,
+    state: `${payload.complete ? "complete" : "partial"}: ${label}`,
+    detail: payload.stop_detail || "",
+    complete: Boolean(payload.complete),
+  });
+}
+
+function renderResearchFromPayload(research) {
+  if (!research) return;
+  const rounds = Array.isArray(research.rounds) ? research.rounds : [];
+  const gaps = [];
+  for (const round of rounds) {
+    const tasks = Array.isArray(round.follow_up_tasks) ? round.follow_up_tasks : [];
+    for (const task of tasks) {
+      const reason = task.reason || "gap";
+      const gap = task.gap || task.objective || "";
+      const query = task.search_query ? ` → search: ${task.search_query}` : "";
+      gaps.push(`${reason} — ${gap}${query}`);
+    }
+  }
+  if (!gaps.length && research.latest_coverage) {
+    const coverage = research.latest_coverage;
+    for (const gap of coverage.open_gaps || []) gaps.push(`open gap: ${gap}`);
+    for (const item of coverage.missing_perspectives || []) gaps.push(item);
+  }
+  const label = research.stop_label || humanReason(research.stop_reason || "stopped");
+  setResearchPanel({
+    round: `${plural(research.rounds_executed || rounds.length, "round")} completed`,
+    state: `${research.complete ? "complete" : "partial"}: ${label}`,
+    detail: research.stop_detail || "",
+    gaps: gaps.slice(0, 8),
+    complete: Boolean(research.complete),
+  });
 }
 
 function makeEvent(className, title) {
@@ -388,7 +623,20 @@ function stageEnd(span) {
     card.side.textContent = plural(questions.length, "question");
   } else if (span.name === "research") {
     card.sub.hidden = false;
-    card.sub.textContent = `${plural(attributes.findings || 0, "finding")} · ${plural(attributes.sources || 0, "source")}`;
+    if (attributes.adaptive) {
+      const rounds = attributes.rounds_executed ?? attributes.rounds ?? 0;
+      const stop = attributes.stop_label || humanReason(attributes.stop_reason || "");
+      card.sub.textContent = [
+        plural(rounds, "round"),
+        plural(attributes.findings || 0, "finding"),
+        plural(attributes.sources || 0, "source"),
+        stop,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    } else {
+      card.sub.textContent = `${plural(attributes.findings || 0, "finding")} · ${plural(attributes.sources || 0, "source")}`;
+    }
   } else if (span.name === "evidence") {
     card.sub.hidden = false;
     const kept = attributes.evidence_kept || 0;
@@ -531,6 +779,7 @@ function renderReport(data) {
       ? "One or more models has no price in this deployment; cost is unknown, not zero."
       : "Estimated from token usage and the local price table.";
 
+  renderResearchFromPayload(data.research);
   els.report.innerHTML = reportSummary(data) + data.html;
   els.report.hidden = false;
   els.sourceNote.hidden = false;
@@ -562,6 +811,10 @@ function reportSummary(data) {
       `${quality.subquestions_covered}/${quality.subquestions_total} sub-questions covered`,
     );
   }
+  const research = data.research || null;
+  if (research && research.rounds_executed) {
+    tags.push(`${plural(research.rounds_executed, "research round")}`);
+  }
   tags.push(formatDuration(trace.duration_ms || 0));
   tags.push(formatCost(trace.cost_usd));
 
@@ -583,6 +836,15 @@ function reportSummary(data) {
       (reasons.length
         ? `<span>${escapeHtml(reasons.join("; "))}</span>`
         : "") +
+      `</div>`;
+  }
+  if (research && research.partial) {
+    const label = research.stop_label || humanReason(research.stop_reason || "stopped");
+    const detail = research.stop_detail ? ` — ${research.stop_detail}` : "";
+    banner +=
+      `<div class="quality-banner limited research-incomplete">` +
+      `<strong>research incomplete</strong>` +
+      `<span>${escapeHtml(label + detail)}</span>` +
       `</div>`;
   }
 
@@ -770,6 +1032,9 @@ function reset() {
   state.lastEvent = "";
   state.currentStage = null;
   state.spans.clear();
+  state.rounds.clear();
+  state.currentRound = 0;
+  state.lastCoverage = null;
   state.subagents = 0;
   state.llmCalls = 0;
   state.tokens = 0;
@@ -790,6 +1055,16 @@ function reset() {
   els.rail.querySelectorAll("li").forEach((item) => {
     item.classList.remove("running", "done", "error");
   });
+  if (els.researchPanel) {
+    els.researchPanel.hidden = true;
+    els.researchPanel.classList.remove("complete", "partial");
+    els.researchRound.textContent = "Round 1";
+    els.researchState.textContent = "researching…";
+    els.researchDetail.hidden = true;
+    els.researchDetail.textContent = "";
+    els.researchGaps.innerHTML = "";
+    els.researchGaps.hidden = true;
+  }
   closeDrawer();
 }
 
@@ -827,6 +1102,10 @@ function formatNumber(value) {
 
 function plural(count, word) {
   return `${formatNumber(count)} ${word}${Number(count) === 1 ? "" : "s"}`;
+}
+
+function humanReason(reason) {
+  return String(reason || "").replaceAll("_", " ");
 }
 
 function formatCost(value) {

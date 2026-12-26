@@ -89,6 +89,9 @@ def build_payload(result: PipelineResult) -> dict[str, Any]:
     trace = result.trace.summary() if result.trace is not None else {}
     stats = store.stats()
     quality = result.quality.to_dict() if result.quality is not None else None
+    research = (
+        result.research.to_payload() if result.research is not None else None
+    )
 
     return redact_value({
         "question": result.question,
@@ -97,6 +100,7 @@ def build_payload(result: PipelineResult) -> dict[str, Any]:
         "sources": ordered,
         "quality": quality,
         "conflicts": conflicts,
+        "research": research,
         "stats": {
             **stats,
             "cited_passages": sum(len(source["passages"]) for source in ordered),
@@ -113,6 +117,12 @@ def build_payload(result: PipelineResult) -> dict[str, Any]:
                 quality.get("partial_citations", 0) if quality else 0
             ),
             "subquestion_coverage": quality.get("coverage") if quality else None,
+            "adaptive_research": research is not None,
+            "research_stop_reason": (
+                research.get("stop_reason") if research else None
+            ),
+            "research_complete": research.get("complete") if research else True,
+            "research_rounds": research.get("rounds_executed", 0) if research else 0,
         },
         "verdicts": verdicts,
         "usage": {
