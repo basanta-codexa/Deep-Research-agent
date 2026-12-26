@@ -1,9 +1,9 @@
 # Internal Contracts
 
 This document specifies the internal contracts established and verified in
-Phase 1. It describes the checked-out implementation, not a future design. Code
-and tests remain the source of truth; update this document when a contract
-changes deliberately.
+Phases 1 and 2. It describes the checked-out implementation, not a future
+design. Code and tests remain the source of truth; update this document when a
+contract changes deliberately.
 
 ## Configuration
 
@@ -20,6 +20,14 @@ call `os.getenv` for generation settings.
   `http://localhost:11434`, temperature `0.2`, no API key, `think=false`,
   `judge_model=""`, `num_ctx=8192`, cache path `cache/agent.sqlite3`, cache TTL
   `86400`, retrieval timeout `20.0`.
+- Adaptive research defaults: adaptive mode disabled
+  (`RA_ADAPTIVE_RESEARCH_ENABLED=false`), max 2 rounds
+  (`RA_RESEARCH_MAX_ROUNDS`), 3 follow-up tasks per round with a hard cap of 5
+  (`RA_RESEARCH_MAX_FOLLOWUP_TASKS_PER_ROUND`), 30 unique sources
+  (`RA_RESEARCH_MAX_SOURCES`), 40 fetches (`RA_RESEARCH_MAX_FETCHES`), 5
+  sources per domain (`RA_RESEARCH_MAX_PER_DOMAIN`), and no separate loop
+  deadline (`RA_RESEARCH_TIME_BUDGET_S=0` or unset). Token and cost caps reuse
+  the global per-run limits.
 - Provider defaults are defined in `PROVIDER_DEFAULTS` for `ollama`, `groq`,
   `openai`, `openrouter`, and `gemini`. `JUDGE_DEFAULTS` supplies the cheaper
   judge model per provider; empty or equal to the main model means reuse the
@@ -31,9 +39,11 @@ call `os.getenv` for generation settings.
   of the provider-specific names are also accepted. Ollama has no key by
   default.
 - Numeric parsing: invalid `RA_TEMPERATURE`, `RA_TIMEOUT`, `RA_MAX_TOKENS`,
-  `RA_NUM_CTX`, or `RA_CACHE_TTL` raises `ValueError` naming the variable.
-  Empty `RA_MAX_TOKENS` or `0` means unlimited (`None`). `RA_THINK` is true only
-  for `1`, `true`, `yes`, or `on` (case-insensitive); other values are false.
+  `RA_NUM_CTX`, `RA_CACHE_TTL`, or `RA_RESEARCH_*` numeric settings raises
+  `ValueError` naming the variable. Empty `RA_MAX_TOKENS` or `0` means unlimited
+  (`None`); a zero adaptive time budget means no separate loop deadline.
+  `RA_THINK` is true only for `1`, `true`, `yes`, or `on` (case-insensitive);
+  other values are false.
 - `Settings.judge_settings()` returns the same object when no distinct judge
   model is configured; otherwise it replaces only the model and preserves
   provider, base URL, key, temperature, token cap, and context size.
@@ -380,8 +390,10 @@ coverage, gaps, and conflict notes.
 that propagates is cancellation (`CancelledError`).
 
 `PipelineResult` fields: `question`, `plan`, `batch`, `store`, `verification`,
-`report`, `quality`, `error`, `stage_errors`, `usage`, `timings`, `trace`.
-`ok` is true only when `error is None`, a report exists, and `report.ok`.
+`report`, `quality`, `research`, `error`, `stage_errors`, `usage`, `timings`,
+`trace`. `ok` is true only when `error is None`, a report exists, and
+`report.ok`. `research` is `None` in one-shot mode and holds the
+`ResearchLoopResult` in adaptive mode.
 
 - Stages run in order: plan → research → evidence → verify → write. A failure
   fills `error` as `stage: TypeName: message`, adds `stage_errors[stage]`,
@@ -390,7 +402,9 @@ that propagates is cancellation (`CancelledError`).
 - `PipelineConfig` defaults: concurrency 2, max steps 5, plan max tokens 1200,
   writer max tokens 1800, judge concurrency 4, conflicts on, quality minimums
   2 sources / 3 cited claims / 3 citable claims / 0.5 coverage, no budgets,
-  verification on, single-agent off.
+  verification on, single-agent off, adaptive research off with the adaptive
+  defaults from `Settings` (2 rounds, 3 follow-ups/round, 30 sources, 40
+  fetches, 5 per domain, no loop deadline, 900 follow-up planner max tokens).
 - `single_agent_plan` deliberately constructs a one-question plan for the
   ablation without weakening the public 3–5-question `Plan` schema.
 - Pipeline `usage` sums planner, research, verification, and writer usage;
@@ -399,6 +413,78 @@ that propagates is cancellation (`CancelledError`).
 - The publication quality gate adds `Problem` entries to `report.errors` for
   hard issues, appends warnings/notes for limited evidence, and annotates the
   markdown.
+
+## Adaptive research controller
+
+`research_agent.research_loop.ResearchController` is optional; when
+`PipelineConfig.adaptive_research` is false the pipeline keeps the one-shot
+research path and never constructs the controller.
+
+### Scheduling and stop reasons
+
+- The initial `Plan` schema remains strict 3–5 sub-questions and is not reused
+  for follow-ups. The controller runs the initial plan in round 1, merges
+  evidence into one accumulated `EvidenceStore`, verifies only newly landed
+  evidence, rescans conflicts over the accumulated verified set, and builds a
+  deterministic coverage assessment from stored records, not model claims.
+- A round has a stable `round_id` (`round_N`), kind (`initial` or `follow_up`),
+  start/end timestamps, task list, results, status, and terminal reason.
+- Coverage requires no uncovered sub-questions, no open gaps, at least
+  `min_citable_claims`, at least `min_sources` distinct sources, no
+  unsupported/partial/unjudged claims, and no unresolved contradictions. Gaps
+  resolve only when new verified supported or partial evidence from the
+  gap-targeted task lands; unresolved gaps remain in `context.gaps`.
+- Follow-up tasks are proposed through a separate structured schema and are
+  deterministically validated: known initial parent, supported reason, gap or
+  missing-perspective match, claim/conflict evidence ID checks, no URL or
+  search-operator (`site:`, boolean, leading `-`) queries, no duplicate queries
+  or objectives, global cap 5 per round. Only literal search queries are
+  created; LLM-proposed URLs are never fetched directly.
+- `ResearchLoopConfig` clamps `max_rounds >= 1`, follow-up cap to
+  `0..5`, source/fetch/per-domain limits `>= 1`, and time budget to `None` when
+  non-positive. Limits are global across rounds. The loop stops with an
+  explicit reason: `coverage_sufficient`, `max_rounds`, `source_limit`,
+  `fetch_limit`, `token_budget`, `cost_budget`, `time_budget`,
+  `no_useful_followups`, `provider_unavailable`,
+  `followup_planning_failed`, or `cancelled`. Planning/provider failures are
+  converted to explicit stop reasons rather than discarded.
+- The writer runs only after the loop stops. Partial loop results are never
+  presented as complete: the pipeline adds a `research_incomplete` warning,
+  downgrades an otherwise `ok` quality status to `limited`, adds a quality
+  note, and inserts a `> **Research incomplete.** ...` note before References.
+  If adaptive research yields no verified evidence, the evidence stage fails
+  closed with the loop's stop label and detail.
+- Incremental verification reuses `judge_items` / `scan_conflicts` /
+  `apply_verification`; the pipeline's verify stage records
+  `attributes["incremental"] = True` and does not rerun `verify_store`.
+  Deadline timeouts keep completed partial worker results, mark new items
+  `unjudged`, and skip further judge/conflict/planner calls.
+- Trace spans add `research_round`, `coverage_assessment`, and
+  `follow_up_planning` with bounded attributes for round deltas, coverage,
+  planning decisions, and stop state; the `research` stage span carries
+  `adaptive`, round counts, stop fields, and retrieval counters.
+
+### Run-scoped retrieval limits
+
+`research_agent.retrieval.limits.RetrievalLimits` is activated through a
+`ContextVar` for one run and read by `web_search`/`fetch_page`/`read_source`.
+Concurrent runs are isolated; outside activation the limiter is `None` and
+behavior stays unlimited.
+
+- `canonical_url` lowercases scheme/host, drops `www.`, fragments, and a
+  trailing slash on non-root paths, while preserving query parameters.
+  `content_hash` hashes whitespace-normalized lowercase text so syndicated
+  copies count once.
+- `begin_fetch` atomically checks duplicates, fetch cap, unique source cap, and
+  per-domain cap, reserving in-flight slots so parallel tasks cannot exceed
+  caps. It returns an explicit reason (`duplicate_url`, `fetch_limit`,
+  `source_limit`, `per_domain_limit`, `invalid_url`). `complete_fetch` records
+  `"new"`, `"duplicate_url"`, or `"duplicate_content"`; `fail_fetch` releases
+  reservations. Blocked fetches produce readable `ERROR:` tool text.
+- `stats()` exposes caps, fetch/source counts, duplicate counts, domain
+  counts, `blocked_fetches`, and strongest `limit_hit`
+  (`fetch_limit`/`source_limit`/`per_domain_limit`). The controller maps
+  source/fetch hits to explicit stop reasons.
 
 ## Traces
 
@@ -438,6 +524,13 @@ threading tracer arguments.
   - success: `report` (`data` = browser payload) then `done` (`ok: true`), or
   - failure/timeout: `error` (message, optional `stage_errors`, partial `trace`
     summary) then `done` (`ok: false`).
+- Optional adaptive events (`round`, `coverage`, `follow_up`, `stop`) are
+  emitted immediately after their corresponding `span` event, derived from
+  redacted span attributes by `web.adaptive_events.adaptive_events`. Each is
+  Pydantic-validated, bounded (list lengths, string lengths, non-negative
+  counters, priority range 1–5) and skipped if malformed; unrelated/one-shot
+  spans yield no event. Old streams emit none of these types and old clients
+  can ignore unknown types.
 - `span_payload` names are truncated to 90 chars; errors, model, attributes,
   logs, start question, trace name, stage errors, and runner exceptions are
   redacted. Idle waits emit `: keep-alive\n\n` comment frames. The runner is
@@ -446,9 +539,12 @@ threading tracer arguments.
 - `web.payload.build_payload(result)` requires a report. It reuses the writer's
   `renumber` so HTML numbers and source numbers cannot drift; sends only cited
   sources and passages; and includes `question`, `html`, `markdown`, `sources`
-  (with source text and passage spans), `quality`, `conflicts`, `stats`,
-  `verdicts`, `usage`, `timings`, `trace` summary, `cost_usd`,
-  `unpriced_models`, and `run` metadata. The whole payload is redacted.
+  (with source text and passage spans), `quality`, `conflicts`, `research`
+  (compact adaptive summary or `None`), `stats`, `verdicts`, `usage`,
+  `timings`, `trace` summary, `cost_usd`, `unpriced_models`, and `run`
+  metadata. Adaptive stats include `adaptive_research`,
+  `research_stop_reason`, `research_complete`, and `research_rounds`. The whole
+  payload is redacted.
 - Stored passage spans are used only when they are integer, in bounds, non-empty,
   and still match the quote (exact or whitespace-normalized). Otherwise the quote
   is relocated; if not found, `span` is `None`. Invalid spans are never clamped
@@ -562,7 +658,9 @@ transports, and injected resolvers. Coverage by contract:
 | Central redaction behavior/preservation | `tests/test_redaction.py` |
 | Adapter and transport error redaction | `tests/test_llm.py`, `tests/test_transport.py`, `tests/test_structured.py` |
 | Browser payload span safety/redaction | `tests/test_web_payload.py` |
-| SSE/span/log redaction and stream lifecycle | `tests/test_web_events.py` |
+| SSE/span/log redaction, stream lifecycle, adaptive SSE events/order | `tests/test_web_events.py` |
+| Adaptive controller matrix, coverage, follow-up validation, stop reasons, budgets | `tests/test_research_loop.py`, `tests/test_pipeline.py` |
+| Run-scoped retrieval caps, URL/content dedupe, concurrency isolation | `tests/test_retrieval_limits.py` |
 | Web auth/rate/concurrency/timeout and eval artifact redaction | `tests/test_web_server.py`, `tests/test_web_security.py`, `tests/test_manifest.py`, `tests/test_eval.py` |
 
 ## Known limitations
@@ -576,6 +674,8 @@ transports, and injected resolvers. Coverage by contract:
   `unscanned` marker or failure usage.
 - `PipelineConfig` comments describe post-call budget checks; the actual
   contract is pre-flight plus post-call as described above.
-- Later-phase features (adaptive research loop, expanded document handling,
-  provider routing, durable jobs, prompt-injection defenses, and broader CI
-  coverage) are outside the Phase 1 contract.
+- Adaptive research is offline-tested only and defaults off; live evaluation,
+  provider-switch checks, and ablation baselines for adaptive mode remain open.
+- Remaining later-phase features (expanded document handling, provider routing,
+  durable jobs, prompt-injection defenses, and broader CI coverage) are outside
+  the current contract.

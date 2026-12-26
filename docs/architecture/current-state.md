@@ -7,14 +7,18 @@ operational constraints. For detailed API and data-shape guarantees, see
 
 ## System summary
 
-The agent executes a single-pass research pipeline. One question becomes a
-plan, a set of parallel tool-using sub-agents, a provenance-checked evidence
-store, LLM claim verification, a citation-gated report, and a quality
-assessment.
+By default the agent executes a single-pass research pipeline. One question
+becomes a plan, a set of parallel tool-using sub-agents, a provenance-checked
+evidence store, LLM claim verification, a citation-gated report, and a quality
+assessment. Adaptive research mode is available behind configuration, disabled
+by default: a bounded controller assesses deterministic coverage after each
+round and can run validated follow-up tasks before the same verify and write
+stages.
 
-The web layer streams runs to a browser over server-sent events. The evaluation
-harness runs the same pipeline over a fixed dataset and records metrics,
-provenance metadata, and per-question artifacts.
+The web layer streams runs to a browser over server-sent events, including
+optional adaptive round/coverage/follow-up/stop events. The evaluation harness
+runs the same pipeline over a fixed dataset and records metrics, provenance
+metadata, and per-question artifacts.
 
 ```text
 Browser (plain HTML/CSS/JS)
@@ -27,11 +31,17 @@ Browser (plain HTML/CSS/JS)
                                       -> DuckDuckGo search -> cached fetch
                                       -> trafilatura extraction
                                  -> extractor -> structured findings
+                               [optional adaptive mode, off by default]
+                               ResearchController -> bounded rounds
+                                 -> merge evidence -> verify new items
+                                 -> assess coverage -> validated follow-ups
+                                 -> stop reason before write
                  -> evidence   EvidenceStore -> quote spans, dedupe, provenance
                  -> verify     ClaimVerifier -> support verdicts + conflicts
                  -> write      ReportWriter -> checks -> repair/cleanup
                  -> quality    assess_quality -> publish/reject/limited
             -> SSE: start / span / report / error / done (+ keep-alive)
+                    optional adaptive: round / coverage / follow_up / stop
                  -> web.payload.build_payload
 
 CLI and evaluation harness
@@ -47,12 +57,13 @@ CLI and evaluation harness
   application.
 - `web.server.create_app` builds security and timeout configuration. The
   pipeline is constructed in the FastAPI lifespan by `build_pipeline`: one
-  generation client, one optional judge client, and
-  `make_subagent_tools(settings)`, which exposes only `read_source`.
+  generation client, one optional judge client,
+  `make_subagent_tools(settings)` (which exposes only `read_source`), and
+  adaptive research settings from `Settings` (disabled by default).
 - Endpoints:
   - `GET /` serves `web/static/index.html`.
   - `GET /api/config` returns provider, model, judge model, timeout, rate limit,
-    concurrency, token cap, and cost cap.
+    concurrency, token cap, cost cap, and adaptive research flags/limits.
   - `GET /api/health` and `GET /health` return process liveness only; they do not
     check the LLM provider, cache, or outbound network.
   - `POST /api/research` authenticates and streams a run over SSE.
@@ -67,8 +78,9 @@ CLI and evaluation harness
   stream cleanup and a background task.
 - `web.payload.build_payload` converts a completed `PipelineResult` into the
   browser payload: rendered HTML, markdown, cited sources and passages with
-  character spans, quality assessment, conflicts, verdict counts, usage,
-  timings, trace summary, cost, unpriced models, and run metadata.
+  character spans, quality assessment, conflicts, optional adaptive research
+  summary (`research`), verdict counts, usage, timings, trace summary, cost,
+  unpriced models, and run metadata.
 - `web.render` escapes model text before formatting a limited markdown subset
   and converting citations into interactive buttons.
 
@@ -100,8 +112,9 @@ CLI and evaluation harness
 | --- | --- | --- |
 | Plan | `planning.Planner.plan` | Requests 3-5 searchable sub-questions. Uses plain-mode calls with tolerant JSON extraction, Pydantic validation, one repair attempt with validator feedback, and a doubled token budget after truncation. The `single_agent` ablation bypasses the planner and creates one sub-question. |
 | Research | `subagent.ResearchOrchestrator.run`, `SubAgent.run` | Runs sub-agents in parallel under a semaphore (`concurrency=2` by default). Each sub-agent first runs a `read_source`-only `Agent` loop (`max_steps=5` in the web pipeline, 3 in evals; 60-second tool timeout; repeated-call detection), then extracts structured findings from notes and source text with `structured.complete_json`. Source URLs and titles are collected from tool output; returned text is bounded. |
+| Adaptive research (optional) | `research_loop.ResearchController` | Enabled only when `adaptive_research` is configured. Runs bounded rounds over the same planner and orchestrator; after each round it accumulates evidence into one store, verifies only new evidence, scans conflicts, and builds a deterministic coverage assessment. The follow-up planner is a separate schema from `Plan`; deterministic code validates traceability, rejects URLs/search operators, deduplicates, caps tasks (hard cap 5/round), and enforces run-global rounds, source, fetch, per-domain, token, cost, and time limits. Writing starts only after the loop stops. Partial results stop with an explicit stop reason and are labelled in the report. |
 | Evidence | `evidence.EvidenceStore` | Registers source text, deduplicates exact quotes and near-duplicate claims per URL, and locates each quote deterministically (`exact`, `normalized`, or `fragments`). Quotes found only in full page text outside the agent's read window are marked `outside_window` and are not citable. |
-| Verify | `verify.verify_store`, `ClaimVerifier` | For each verified quote, a judge call receives claim, quote, source domain, and authority tier and returns `supported`, `partial`, `unsupported`, or `contradicted`. Failed items are retried once serially; still-failed items become `unjudged` and are not citable. A separate call scans up to 24 claims for incompatible pairs. `apply_verification` writes verdicts and trust tiers back to the store. With `verify=False`, evidence stays `unchecked` and remains citable. |
+| Verify | `verify.verify_store`, `ClaimVerifier` | For each verified quote, a judge call receives claim, quote, source domain, and authority tier and returns `supported`, `partial`, `unsupported`, or `contradicted`. Failed items are retried once serially; still-failed items become `unjudged` and are not citable. A separate call scans up to 24 claims for incompatible pairs. `apply_verification` writes verdicts and trust tiers back to the store. With `verify=False`, evidence stays `unchecked` and remains citable. Adaptive mode calls the same judge/conflict helpers per round and reports the verify stage as `incremental` instead of rerunning `verify_store`. |
 | Write | `writer.ReportWriter.write` | The writer sees citable evidence IDs, claims, quotes, source domains, trust tiers, coverage notes, gaps, and conflicts, but no URLs or raw page text. Required structure: title, Summary, Limitations, at least two content sections, and citations. Deterministic checks validate unknown IDs, missing citations, raw URLs, structure, uncited paragraphs, and multi-source rules. One repair attempt uses the exact problem list. Remaining uncited paragraphs are removed deterministically; unresolved multi-source findings become warnings. Hard errors block publication. References and the evidence appendix are generated from the store. |
 | Quality | `quality.assess_quality` | Hard failures block publication: fewer than 2 cited sources, fewer than 3 cited claims, fewer than 3 citable claims, or less than 50% sub-question coverage. Soft findings set status to `limited` and add notes to markdown and payload: partial or low-confidence citations, conflicts, unresolved multi-source warnings, removed paragraphs, aggregator-only sources, and uncovered sub-questions. |
 | Result | `PipelineResult`, `web.payload`, `evals.harness` | Stage exceptions are recorded in `stage_errors` and `error` rather than escaping the pipeline. Usage, timings, trace, verification, quality, report, plan, and store travel with the result. |
@@ -190,23 +203,26 @@ valid numbers.
 | `research_agent/retrieval/fetch.py` | SSRF guard, DNS pinning, redirect/port/content-type/size controls, trafilatura extraction with fallback. |
 | `research_agent/retrieval/cache.py` | SQLite TTL cache and `NullCache` ablation backend. |
 | `research_agent/evidence.py` | Quote location, evidence records, store dedupe/merge, save/load, citable gate. |
-| `research_agent/verify.py` | Support judge, conflict scan, retry handling, trust assignment. |
+| `research_agent/research_loop.py` | Bounded adaptive controller, coverage assessment, follow-up schema/validation/planner outcome types, stop reasons, trace attributes. |
+| `research_agent/retrieval/limits.py` | Run-scoped retrieval limiter (`ContextVar`): source/fetch/per-domain caps, canonical URL and content dedupe, blocked-fetch accounting. |
+| `research_agent/verify.py` | Support judge, conflict scan, retry handling, trust assignment, incremental verification helpers. |
 | `research_agent/writer.py` | Writer prompt, brief, citation checks, repair/cleanup, references/appendix, report model. |
 | `research_agent/quality.py` | Publication hard/soft gate and markdown quality note. |
 | `research_agent/authority.py` | Deterministic primary/community/aggregator/unknown tiers and search ranking. |
 | `research_agent/pipeline.py` | Stage orchestration, budget and trace wiring, quality integration, failure capture. |
 | `research_agent/tracing.py` | Context-local span tree, listeners, usage/cost aggregation, JSON/HTML traces, traced LLM wrapper. |
 | `web/server.py` | FastAPI app, lifespan pipeline, endpoints, auth and limits, SSE response. |
-| `web/events.py` | Tracer listener to SSE bridge, timeout/cancellation handling, keep-alive. |
+| `web/events.py` | Tracer listener to SSE bridge, timeout/cancellation handling, keep-alive, adaptive event fan-out. |
+| `web/adaptive_events.py` | Schema-validated, bounded, redacted adaptive SSE events derived from trace spans. |
 | `web/security.py` | Security configuration, bearer parsing and comparison, sliding-window limiter, concurrency gate. |
-| `web/payload.py`, `web/render.py` | Browser payload builder and safe markdown-to-HTML renderer. |
+| `web/payload.py`, `web/render.py` | Browser payload builder (including adaptive research summary) and safe markdown-to-HTML renderer. |
 | `web/static/` | `index.html`, `app.js`, `styles.css` browser client. |
 | `evals/dataset.py` | JSONL dataset schema and category counts. |
 | `evals/run.py`, `evals/harness.py` | Evaluation CLI, selection, pipeline construction, per-item execution and artifact writing. |
 | `evals/metrics.py`, `evals/compare.py`, `evals/ablation_stats.py` | Metrics, bootstrap intervals, failure taxonomy, summary comparison, paired ablation statistics. |
 | `evals/rejudge.py`, `evals/recompute.py` | Offline re-judging with quota-aware selection and summary recomputation. |
 | `evals/manifest.py` | Provenance snapshot without recording secret values. |
-| `tests/` | 26 offline pytest modules (471 tests) using scripted fakes; no API key or network required. |
+| `tests/` | 28 offline pytest modules (518 tests) using scripted fakes; no API key or network required. |
 | `examples/` | `step1` through `step11` scripts for individual stages and tracing; several require a live provider. |
 
 ## Retrieval, fetch, and safety controls
@@ -234,6 +250,15 @@ valid numbers.
   unwrapped and rechecked; local-use NAT64 is rejected. Each hop uses a fresh
   `httpx.AsyncClient` with `trust_env=False`, `follow_redirects=False`, a
   pinned IP connection, the original `Host` header, and TLS SNI.
+- **Run-scoped retrieval limits:** In adaptive mode, a `ContextVar`-activated
+  `RetrievalLimits` instance is shared by a run's tool calls and isolated from
+  concurrent runs. It enforces global unique-source, fetch, and per-domain caps,
+  canonicalizes URLs (lowercase host, drop `www.`/fragment/trailing slash,
+  preserve query), deduplicates URL and content hashes, reserves in-flight
+  fetches before network access, and returns readable `ERROR:` text for blocked
+  fetches while recording counters (`fetches`, `unique_sources`,
+  `duplicate_urls`, `duplicate_content`, `blocked_fetches`, `limit_hit`). The
+  limiter is unlimited outside an activated run.
 - **Tool safety:** Tool schemas come from typed functions and Pydantic
   validation. Tool failures return model-readable `ERROR:` text. Every tool call
   is bounded by the agent's 60-second `tool_timeout` and output truncation limit
@@ -258,7 +283,15 @@ valid numbers.
   returns `429` with `Retry-After`.
 - Per-run caps use `RunBudget` (`RA_WEB_MAX_TOKENS` default 200,000 and
   `RA_WEB_MAX_COST_USD` default 1.0). Budgets are checked before and after each
-  traced model call and before tool execution.
+  traced model call and before tool execution. Adaptive-mode token and cost caps
+  reuse these global limits alongside the loop's own round/retrieval limits.
+- Adaptive streams additionally emit optional `round`, `coverage`, `follow_up`,
+  and `stop` events immediately after their corresponding `span` event. Events
+  are derived from redacted span attributes, schema-validated, bounded, and
+  skipped if malformed; older clients ignore unknown event types. Partial
+  adaptive reports carry a warning and a visible "Research incomplete" markdown
+  note before References, and the web UI surfaces the stopped reason and
+  coverage state.
 - `RA_WEB_TIMEOUT` defaults to 360 seconds with a 30-second minimum. Timeout
   cancels the runner and returns an error event containing the partial trace.
 - Run state is in-memory only. There is no durable job store, history API,
@@ -285,6 +318,14 @@ Documented behavior worth keeping in mind:
   of `RA_CACHE_TTL`.
 - `RA_THINK` toggles the Ollama `think` request field; it does not enable token
   streaming.
+- Adaptive research settings: `RA_ADAPTIVE_RESEARCH_ENABLED` (default false),
+  `RA_RESEARCH_MAX_ROUNDS` (default 2),
+  `RA_RESEARCH_MAX_FOLLOWUP_TASKS_PER_ROUND` (default 3, hard cap 5),
+  `RA_RESEARCH_MAX_SOURCES` (default 30), `RA_RESEARCH_MAX_FETCHES` (default
+  40), `RA_RESEARCH_MAX_PER_DOMAIN` (default 5), and
+  `RA_RESEARCH_TIME_BUDGET_S` (default 0, meaning no separate loop deadline;
+  the web run timeout still applies). `Settings`, eval pipeline construction,
+  web pipeline construction, and `/api/config` share these fields.
 
 ## Known constraints and open work
 
@@ -312,3 +353,7 @@ Documented behavior worth keeping in mind:
    failed repair and downgrades unresolved multi-source findings to warnings,
    while the quality gate may still block under-evidenced reports. This behavior
    is intentional and covered by tests.
+10. **Adaptive mode is offline-tested only:** Adaptive research defaults off and
+    has unit/integration coverage with fake providers, but no live evaluation,
+    provider-switch run, or ablation baseline has been recorded yet. Enabling it
+    in production should wait for those measurements.
