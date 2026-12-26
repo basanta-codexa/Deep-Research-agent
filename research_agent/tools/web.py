@@ -26,7 +26,8 @@ from ..authority import rank_search_results, source_tier
 from ..config import Settings
 from ..redaction import redact_text
 from ..retrieval.cache import Cache, CacheBackend
-from ..retrieval.fetch import FetchError, fetch
+from ..retrieval.fetch import Document, FetchError, fetch
+from ..retrieval.limits import current_limits
 from ..retrieval.search import (
     CachedSearch,
     DuckDuckGoBackend,
@@ -79,6 +80,47 @@ def relevant_window(text: str, focus: str, max_chars: int) -> str:
 def _build_tools(
     settings: Settings, cache: CacheBackend, backend: SearchBackend
 ) -> dict[str, Tool]:
+    async def load_page(url: str) -> tuple[Document | None, str | None, str]:
+        """Fetch through the active run limiter, if one is installed.
+
+        Returns ``(document, error_text, reason)``. With no limiter active this
+        is exactly the old fetch call.
+        """
+        limits = current_limits()
+        check = limits.begin_fetch(url) if limits is not None else None
+        if check is not None and not check.allowed:
+            return None, f"ERROR: {redact_text(check.message)}", check.reason
+        try:
+            document = await fetch(
+                url, cache=cache, timeout=settings.request_timeout
+            )
+        except FetchError as exc:
+            if limits is not None and check is not None:
+                limits.fail_fetch(check.canonical_url)
+            return None, f"ERROR: {redact_text(str(exc))}", "fetch_error"
+        except BaseException:
+            if limits is not None and check is not None:
+                limits.fail_fetch(check.canonical_url)
+            raise
+        if limits is not None and check is not None:
+            outcome = limits.complete_fetch(
+                check.canonical_url,
+                final_url=document.final_url,
+                text=document.text,
+            )
+            if outcome != "new":
+                detail = (
+                    "duplicate content already fetched"
+                    if outcome == "duplicate_content"
+                    else "already fetched"
+                )
+                return (
+                    None,
+                    f"ERROR: {detail} ({redact_text(document.final_url)})",
+                    outcome,
+                )
+        return document, None, ""
+
     @tool
     async def web_search(
         query: Annotated[str, Field(min_length=2, max_length=200)],
@@ -117,10 +159,9 @@ def _build_tools(
         Args:
             url: Absolute http(s) URL, e.g. https://example.com/article.
         """
-        try:
-            document = await fetch(url, cache=cache, timeout=settings.request_timeout)
-        except FetchError as exc:
-            return f"ERROR: {redact_text(str(exc))}"
+        document, error, _ = await load_page(url)
+        if document is None:
+            return error or "ERROR: fetch failed"
 
         header = [
             f"URL: {document.final_url}",
@@ -159,12 +200,14 @@ def _build_tools(
         failures: list[str] = []
         budget = max(300, min(int(max_chars), 8000))  # clamp, never reject
         for result in rank_search_results(results):
-            try:
-                document = await fetch(
-                    result.url, cache=cache, timeout=settings.request_timeout
+            document, error, reason = await load_page(result.url)
+            if document is None:
+                failures.append(
+                    redact_text(f"{result.url} -> {error or 'fetch failed'}")
                 )
-            except FetchError as exc:
-                failures.append(redact_text(f"{result.url} -> {exc}"))
+                # Global caps cannot be relieved by trying another result.
+                if reason in {"fetch_limit", "source_limit"}:
+                    break
                 continue
 
             window = relevant_window(
