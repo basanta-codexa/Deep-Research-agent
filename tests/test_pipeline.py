@@ -13,6 +13,12 @@ from research_agent.pipeline import (
 )
 from research_agent.planning import Plan, SubQuestion
 from research_agent.quality import QualityAssessment
+from research_agent.research_loop import (
+    CoverageAssessment,
+    ResearchContext,
+    ResearchLoopResult,
+    ResearchRound,
+)
 from research_agent.retrieval.cache import NullCache
 from research_agent.subagent import (
     EXTRACT_PROMPT,
@@ -484,3 +490,353 @@ def test_pipeline_cancellation_propagates_and_keeps_partial_trace(monkeypatch):
     assert spans["pipeline"].status == "error"
     assert spans["plan"].status == "error"
     assert "CancelledError" in (spans["plan"].error or "")
+
+
+# --------------------------------------------------------------------------- #
+# Adaptive research controller wiring (Phase 2)
+# --------------------------------------------------------------------------- #
+ADAPTIVE_URLS = (
+    "https://docs.python.org/3/library/adaptive-a.html",
+    "https://example.com/adaptive-b",
+    "https://www.python.org/adaptive-c",
+)
+
+
+def install_adaptive(monkeypatch, builder):
+    captured: dict[str, list] = {"configs": [], "tracers": []}
+
+    class FakeAdaptiveController:
+        def __init__(
+            self,
+            client,
+            tools,
+            *,
+            judge_client=None,
+            config=None,
+            tracer=None,
+        ) -> None:
+            self.client = client
+            self.tools = tools
+            self.judge_client = judge_client
+            self.config = config
+            self.tracer = tracer
+            captured["configs"].append(config)
+            captured["tracers"].append(tracer)
+
+        async def run(self, question, plan, store=None):
+            assert store is not None
+            return builder(question, plan, store)
+
+    monkeypatch.setattr(pipeline_module, "ResearchController", FakeAdaptiveController)
+    return captured
+
+
+def make_adaptive_loop(
+    question: str,
+    plan: Plan,
+    store,
+    *,
+    stop_reason: str = "coverage_sufficient",
+    stop_detail: str = "",
+    round_count: int = 2,
+    usage: Usage | None = None,
+    gaps: list[str] | None = None,
+    populate: bool = True,
+) -> ResearchLoopResult:
+    if populate:
+        for index, sub in enumerate(plan.sub_questions):
+            url = ADAPTIVE_URLS[index % len(ADAPTIVE_URLS)]
+            text = f"Verified adaptive text {index} for {sub.question}."
+            store.register_source(url, text, "Adaptive Source")
+            item = store.add(
+                claim=f"Adaptive claim {index} about {sub.question}.",
+                quote=text,
+                url=url,
+                sub_question=sub.question,
+            )
+            assert item is not None
+            item.support = "supported"
+            item.trust = "primary"
+
+    results = []
+    rounds = []
+    for round_index in range(1, round_count + 1):
+        round_results = []
+        tasks = list(plan.sub_questions) if round_index == 1 else [
+            plan.sub_questions[0]
+        ]
+        for sub in tasks:
+            round_results.append(
+                SubAgentResult(
+                    question=sub.question,
+                    search_query=sub.search_query,
+                    source_texts={ADAPTIVE_URLS[0]: "text"},
+                    usage=Usage(total_tokens=5),
+                )
+            )
+        results.extend(round_results)
+        rounds.append(
+            ResearchRound(
+                round_id=f"round_{round_index}",
+                number=round_index,
+                kind="initial" if round_index == 1 else "follow_up",
+                started_at="2026-01-01T00:00:00+00:00",
+                ended_at="2026-01-01T00:00:01+00:00",
+                task_ids=[f"sq_{i + 1}" for i in range(len(tasks))],
+                tasks=list(tasks),
+                results=round_results,
+                elapsed_s=0.5,
+                status="completed",
+                terminal_reason=(
+                    stop_reason if round_index == round_count else "continued"
+                ),
+            )
+        )
+    coverage = CoverageAssessment(
+        round_number=round_count,
+        subquestion_coverage={sub.question: 1 for sub in plan.sub_questions},
+        covered_subquestions=[sub.question for sub in plan.sub_questions],
+        coverage_ratio=1.0,
+        citable_claims=3 if populate else 0,
+        distinct_sources=3 if populate else 0,
+        distinct_domains=3 if populate else 0,
+        sufficient=stop_reason == "coverage_sufficient",
+    )
+    context = ResearchContext(
+        question=question,
+        plan=plan,
+        sub_questions=list(plan.sub_questions),
+        task_ids=[sub.question for sub in plan.sub_questions],
+        gaps=list(gaps or []),
+    )
+    return ResearchLoopResult(
+        rounds=rounds,
+        store=store,
+        context=context,
+        coverage_history=[coverage],
+        stop_reason=stop_reason,
+        stop_detail=stop_detail,
+        usage=usage or Usage(
+            prompt_tokens=20,
+            completion_tokens=20,
+            total_tokens=40,
+            cost_usd=0.01,
+        ),
+        retrieval={
+            "fetches": 3,
+            "unique_sources": 3,
+            "max_sources": 30,
+            "max_fetches": 40,
+            "max_per_domain": 5,
+            "duplicate_urls": 0,
+            "duplicate_content": 0,
+            "blocked_fetches": 0,
+            "limit_hit": None,
+        },
+        verification=VerificationReport(),
+    )
+
+
+def test_adaptive_mode_is_off_by_default_and_keeps_one_shot(monkeypatch):
+    fake_stages(monkeypatch)
+
+    class ExplodingController:
+        def __init__(self, *args, **kwargs) -> None:
+            raise AssertionError("adaptive controller must not run by default")
+
+    monkeypatch.setattr(pipeline_module, "ResearchController", ExplodingController)
+    pipeline = ResearchPipeline(
+        BoomClient(), tools=[], config=PipelineConfig(verify=False)
+    )
+
+    result = asyncio.run(pipeline.run("Does adaptive mode stay off by default?"))
+
+    assert pipeline.config.adaptive_research is False
+    assert result.research is None
+    assert result.batch is not None and len(result.batch.results) == 3
+    assert result.trace is not None
+    assert result.trace.attributes["adaptive_research"] is False
+
+
+def test_adaptive_pipeline_flattens_rounds_accumulates_usage_and_reuses_verification(
+    monkeypatch,
+):
+    fake_stages(monkeypatch)
+    captured = install_adaptive(
+        monkeypatch,
+        lambda question, plan, store: make_adaptive_loop(
+            question,
+            plan,
+            store,
+            usage=Usage(
+                prompt_tokens=20,
+                completion_tokens=20,
+                total_tokens=40,
+                cost_usd=0.01,
+            ),
+        ),
+    )
+
+    async def must_not_run(*args, **kwargs):
+        raise AssertionError("verify_store must not rerun for adaptive research")
+
+    monkeypatch.setattr(pipeline_module, "verify_store", must_not_run)
+    config = PipelineConfig(
+        adaptive_research=True,
+        research_max_rounds=3,
+        research_max_followup_tasks_per_round=2,
+        research_max_sources=12,
+        research_max_fetches=20,
+        research_max_per_domain=4,
+        research_time_budget_s=7.5,
+        research_followup_max_tokens=500,
+        max_tokens=1234,
+        max_cost_usd=0.5,
+    )
+    pipeline = ResearchPipeline(BoomClient(), tools=[], config=config)
+
+    result = asyncio.run(pipeline.run("Does adaptive research wire through?"))
+
+    assert result.ok is True
+    assert result.research is not None
+    assert result.research.complete is True
+    assert result.verification is result.research.verification
+    # Two rounds of 3 + 1 results are flattened into the legacy batch shape.
+    assert result.batch is not None
+    assert len(result.batch.results) == 4
+    assert result.batch.usage.total_tokens == 20
+    assert result.batch.wall_clock_s == pytest.approx(1.0)
+    # Loop usage (worker + judge + planner calls) is carried on the result.
+    assert result.usage.total_tokens == 40
+    assert result.usage.prompt_tokens == 20
+    assert result.usage.completion_tokens == 20
+    assert len(captured["configs"]) == 1
+    loop_config = captured["configs"][0]
+    assert loop_config.max_rounds == 3
+    assert loop_config.max_followup_tasks_per_round == 2
+    assert loop_config.max_sources == 12
+    assert loop_config.max_fetches == 20
+    assert loop_config.max_per_domain == 4
+    assert loop_config.time_budget_s == 7.5
+    assert loop_config.followup_max_tokens == 500
+    assert loop_config.max_tokens == 1234
+    assert loop_config.max_cost_usd == 0.5
+    assert captured["tracers"][0] is result.trace
+
+    assert result.trace is not None
+    spans = {item.name: item for item in result.trace.spans}
+    research_span = spans["research"]
+    assert research_span.attributes["adaptive"] is True
+    assert research_span.attributes["rounds"] == 2
+    assert research_span.attributes["stop_reason"] == "coverage_sufficient"
+    assert research_span.attributes["complete"] is True
+    assert research_span.attributes["partial"] is False
+    assert research_span.attributes["retrieval"]["unique_sources"] == 3
+    assert spans["evidence"].attributes["adaptive"] is True
+    assert spans["verify"].attributes["incremental"] is True
+    assert spans["write"].attributes["partial_research"] is False
+    assert not any(
+        warning.code == "research_incomplete" for warning in result.report.warnings
+    )
+    assert "> **Research incomplete.**" not in result.report.markdown
+
+
+def test_partial_adaptive_report_is_explicitly_labelled(monkeypatch):
+    fake_stages(monkeypatch)
+
+    class ReferencesWriter(FakeWriter):
+        async def write(self, *, question, plan, store, gaps, conflicts=()):
+            report = await super().write(
+                question=question,
+                plan=plan,
+                store=store,
+                gaps=gaps,
+                conflicts=conflicts,
+            )
+            report.markdown += "\n\n## References\n\n[1] Adaptive Source"
+            return report
+
+    monkeypatch.setattr(pipeline_module, "ReportWriter", ReferencesWriter)
+    install_adaptive(
+        monkeypatch,
+        lambda question, plan, store: make_adaptive_loop(
+            question,
+            plan,
+            store,
+            stop_reason="max_rounds",
+            stop_detail="reached 2 round(s); 1 open research gap(s): alpha gap",
+            gaps=["alpha gap"],
+        ),
+    )
+    pipeline = ResearchPipeline(
+        BoomClient(), tools=[], config=PipelineConfig(adaptive_research=True)
+    )
+
+    result = asyncio.run(pipeline.run("Will partial adaptive research be labelled?"))
+
+    assert result.ok is True
+    assert result.research is not None and result.research.partial is True
+    assert result.quality is not None
+    assert result.quality.status == "limited"
+    assert result.quality.ok is True
+    assert any(
+        "research stopped early" in note for note in result.quality.notes
+    )
+    codes = [warning.code for warning in result.report.warnings]
+    assert "research_incomplete" in codes
+    assert "limited_evidence" in codes
+    warning = next(
+        item
+        for item in result.report.warnings
+        if item.code == "research_incomplete"
+    )
+    assert "maximum research rounds reached after 2 round(s)" in warning.detail
+    markdown = result.report.markdown
+    assert "> **Research incomplete.**" in markdown
+    assert markdown.index("> **Research incomplete.**") < markdown.index(
+        "## References"
+    )
+    assert result.trace is not None
+    spans = {item.name: item for item in result.trace.spans}
+    assert spans["research"].attributes["partial"] is True
+    assert spans["research"].attributes["stop_reason"] == "max_rounds"
+    assert spans["write"].attributes["partial_research"] is True
+    assert spans["write"].attributes["quality"] == "limited"
+    assert result.quality.to_dict()["status"] == "limited"
+
+
+def test_adaptive_failure_without_verified_evidence_is_explicit(monkeypatch):
+    fake_stages(monkeypatch)
+    install_adaptive(
+        monkeypatch,
+        lambda question, plan, store: make_adaptive_loop(
+            question,
+            plan,
+            store,
+            stop_reason="provider_unavailable",
+            stop_detail="all 3 round task(s) failed: RuntimeError: provider 503",
+            round_count=1,
+            populate=False,
+        ),
+    )
+    pipeline = ResearchPipeline(
+        BoomClient(), tools=[], config=PipelineConfig(adaptive_research=True)
+    )
+
+    result = asyncio.run(pipeline.run("Will empty adaptive research fail closed?"))
+
+    assert result.ok is False
+    assert result.report is None
+    assert result.research is not None
+    assert result.research.stop_reason == "provider_unavailable"
+    assert result.error is not None
+    assert result.error.startswith("evidence:")
+    assert "no verified evidence after adaptive research" in result.error
+    assert "provider unavailable" in result.error
+    assert "RuntimeError: provider 503" in result.error
+    assert result.stage_errors["evidence"].startswith("RuntimeError")
+    assert result.trace is not None
+    spans = {item.name: item for item in result.trace.spans}
+    assert spans["evidence"].status == "error"
+    assert spans["research"].attributes["stop_reason"] == "provider_unavailable"
+    assert spans["research"].attributes["partial"] is True

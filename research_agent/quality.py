@@ -230,6 +230,14 @@ def assess_quality(
     return assessment
 
 
+def _insert_note_before_references(markdown: str, note: str) -> str:
+    marker = "\n## References"
+    if marker in markdown:
+        head, tail = markdown.split(marker, 1)
+        return f"{head}\n\n{note}## References{tail}"
+    return f"{markdown}\n\n{note}"
+
+
 def add_quality_note(markdown: str, assessment: QualityAssessment) -> str:
     """Surface a limited/insufficient assessment in the published markdown."""
     if assessment.status == "ok":
@@ -245,8 +253,13 @@ def add_quality_note(markdown: str, assessment: QualityAssessment) -> str:
         + "; ".join(reasons)
         + ".\n\n"
     )
-    marker = "\n## References"
-    if marker in markdown:
-        head, tail = markdown.split(marker, 1)
-        return f"{head}\n\n{note}## References{tail}"
-    return f"{markdown}\n\n{note}"
+    return _insert_note_before_references(markdown, note)
+
+
+def add_research_note(markdown: str, detail: str) -> str:
+    """Explicitly label a report produced by an incomplete research loop."""
+    cleaned = (detail or "").strip().rstrip(".")
+    if not cleaned:
+        return markdown
+    note = f"> **Research incomplete.** {cleaned}.\n\n"
+    return _insert_note_before_references(markdown, note)

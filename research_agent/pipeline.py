@@ -24,9 +24,24 @@ from .evidence import EvidenceStore
 from .llm import LLMClient, Usage
 from .planning import Plan, Planner, SubQuestion
 from .pricing import RunBudget
-from .quality import QualityAssessment, add_quality_note, assess_quality
+from .quality import (
+    QualityAssessment,
+    add_quality_note,
+    add_research_note,
+    assess_quality,
+)
 from .redaction import redact_text
+from .research_loop import (
+    ResearchController,
+    ResearchLoopConfig,
+    ResearchLoopResult,
+)
 from .retrieval.cache import CacheBackend
+from .retrieval.limits import (
+    DEFAULT_MAX_FETCHES,
+    DEFAULT_MAX_PER_DOMAIN,
+    DEFAULT_MAX_SOURCES,
+)
 from .subagent import ResearchBatch, ResearchOrchestrator
 from .tools.registry import Tool
 from .tracing import Tracer, TraceLLMClient
@@ -56,6 +71,17 @@ class PipelineConfig:
     # pipeline; the eval flags flip these deliberately.
     verify: bool = True
     single_agent: bool = False
+    # Adaptive research controller (Phase 2). Off by default: the existing
+    # one-pass pipeline stays the compatibility path until adaptive mode has
+    # been measured. Limits are global for the whole run.
+    adaptive_research: bool = False
+    research_max_rounds: int = 2
+    research_max_followup_tasks_per_round: int = 3
+    research_max_sources: int = DEFAULT_MAX_SOURCES
+    research_max_fetches: int = DEFAULT_MAX_FETCHES
+    research_max_per_domain: int = DEFAULT_MAX_PER_DOMAIN
+    research_time_budget_s: float | None = None
+    research_followup_max_tokens: int = 900
 
 
 def single_agent_plan(question: str) -> Plan:
@@ -87,6 +113,7 @@ class PipelineResult:
     verification: VerificationReport | None = None
     report: Report | None = None
     quality: QualityAssessment | None = None
+    research: ResearchLoopResult | None = None
     error: str | None = None
     stage_errors: dict[str, str] = field(default_factory=dict)
     usage: Usage = field(default_factory=Usage)
@@ -96,6 +123,26 @@ class PipelineResult:
     @property
     def ok(self) -> bool:
         return self.error is None and self.report is not None and self.report.ok
+
+
+def _combine_rounds(
+    loop: ResearchLoopResult, concurrency: int
+) -> ResearchBatch:
+    """Flatten all round results into the legacy `ResearchBatch` shape."""
+    results = [
+        sub_result
+        for research_round in loop.rounds
+        for sub_result in research_round.results
+    ]
+    usage = Usage()
+    for sub_result in results:
+        usage += sub_result.usage
+    return ResearchBatch(
+        results=results,
+        usage=usage,
+        wall_clock_s=sum(item.elapsed_s for item in loop.rounds),
+        concurrency=concurrency,
+    )
 
 
 class ResearchPipeline:
@@ -139,6 +186,8 @@ class ResearchPipeline:
             "max_steps": self.config.max_steps,
             "verify": self.config.verify,
             "single_agent": self.config.single_agent,
+            "adaptive_research": self.config.adaptive_research,
+            "research_max_rounds": self.config.research_max_rounds,
             "quality_min_sources": self.config.quality_min_sources,
             "quality_min_cited_claims": self.config.quality_min_cited_claims,
             "quality_min_citable_claims": self.config.quality_min_citable_claims,
@@ -226,30 +275,87 @@ class ResearchPipeline:
         stage("research", "start")
         started = time.perf_counter()
         with tracer.span("research", kind="stage") as stage_span:
-            try:
-                batch = await ResearchOrchestrator(
-                    self.client,
-                    self.tools,
-                    concurrency=cfg.concurrency,
-                    max_steps=cfg.max_steps,
-                ).run(plan.sub_questions)
-            except Exception as exc:
-                return self._fail(tracer, result, "research", exc)
-            result.batch = batch
-            result.usage += batch.usage
-            stage_span.attributes.update(
-                {
-                    "questions": len(plan.sub_questions),
-                    "findings": len(batch.findings),
-                    "sources": len(
-                        {
-                            url
-                            for sub_result in batch.results
-                            for url in sub_result.source_texts
-                        }
-                    ),
-                }
-            )
+            if cfg.adaptive_research:
+                try:
+                    research_loop = await ResearchController(
+                        self.client,
+                        self.tools,
+                        judge_client=self.judge_client,
+                        config=ResearchLoopConfig(
+                            max_rounds=cfg.research_max_rounds,
+                            max_followup_tasks_per_round=(
+                                cfg.research_max_followup_tasks_per_round
+                            ),
+                            max_sources=cfg.research_max_sources,
+                            max_fetches=cfg.research_max_fetches,
+                            max_per_domain=cfg.research_max_per_domain,
+                            time_budget_s=cfg.research_time_budget_s,
+                            max_tokens=cfg.max_tokens,
+                            max_cost_usd=cfg.max_cost_usd,
+                            verify=cfg.verify,
+                            check_conflicts=cfg.check_conflicts,
+                            judge_concurrency=cfg.judge_concurrency,
+                            concurrency=cfg.concurrency,
+                            max_steps=cfg.max_steps,
+                            followup_max_tokens=cfg.research_followup_max_tokens,
+                            min_sources=cfg.quality_min_sources,
+                            min_citable_claims=cfg.quality_min_citable_claims,
+                        ),
+                        tracer=tracer,
+                    ).run(question, plan, store=result.store)
+                except Exception as exc:
+                    return self._fail(tracer, result, "research", exc)
+                result.research = research_loop
+                batch = _combine_rounds(research_loop, cfg.concurrency)
+                result.batch = batch
+                result.usage += research_loop.usage
+                result.verification = research_loop.verification
+                stage_span.attributes.update(
+                    {
+                        "adaptive": True,
+                        "rounds": len(research_loop.rounds),
+                        "rounds_executed": len(research_loop.rounds),
+                        "stop_reason": research_loop.stop_reason,
+                        "stop_label": research_loop.stop_label(),
+                        "stop_detail": research_loop.stop_detail[:300],
+                        "complete": research_loop.complete,
+                        "partial": research_loop.partial,
+                        "findings": len(batch.findings),
+                        "sources": len(
+                            {
+                                url
+                                for sub_result in batch.results
+                                for url in sub_result.source_texts
+                            }
+                        ),
+                        "retrieval": research_loop.retrieval,
+                    }
+                )
+            else:
+                try:
+                    batch = await ResearchOrchestrator(
+                        self.client,
+                        self.tools,
+                        concurrency=cfg.concurrency,
+                        max_steps=cfg.max_steps,
+                    ).run(plan.sub_questions)
+                except Exception as exc:
+                    return self._fail(tracer, result, "research", exc)
+                result.batch = batch
+                result.usage += batch.usage
+                stage_span.attributes.update(
+                    {
+                        "questions": len(plan.sub_questions),
+                        "findings": len(batch.findings),
+                        "sources": len(
+                            {
+                                url
+                                for sub_result in batch.results
+                                for url in sub_result.source_texts
+                            }
+                        ),
+                    }
+                )
         result.timings["research"] = time.perf_counter() - started
         stage("research", "done")
 
@@ -257,22 +363,41 @@ class ResearchPipeline:
         stage("evidence", "start")
         started = time.perf_counter()
         with tracer.span("evidence", kind="stage") as stage_span:
-            for sub_result in batch.results:
-                for url, text in sub_result.source_texts.items():
-                    result.store.register_source(
-                        url, text, sub_result.source_titles.get(url, "")
+            if result.research is not None:
+                # The adaptive controller already merged every round into the
+                # shared store. It must contain citable, verified evidence or
+                # the run fails with the explicit research stop reason.
+                if not result.store.verified_items:
+                    loop = result.research
+                    detail = loop.stop_detail or loop.stop_reason
+                    return self._fail(
+                        tracer,
+                        result,
+                        "evidence",
+                        RuntimeError(
+                            "no verified evidence after adaptive research "
+                            f"({loop.stop_label()}: {detail})"
+                        ),
                     )
-            result.store.extend_from_results(batch.results)
-            if not result.store.verified_items:
-                return self._fail(
-                    tracer,
-                    result,
-                    "evidence",
-                    RuntimeError(
-                        f"{len(result.store)} finding(s), none traceable to a fetched page"
-                    ),
-                )
-            stage_span.attributes.update(result.store.stats())
+                stage_span.attributes["adaptive"] = True
+                stage_span.attributes.update(result.store.stats())
+            else:
+                for sub_result in batch.results:
+                    for url, text in sub_result.source_texts.items():
+                        result.store.register_source(
+                            url, text, sub_result.source_titles.get(url, "")
+                        )
+                result.store.extend_from_results(batch.results)
+                if not result.store.verified_items:
+                    return self._fail(
+                        tracer,
+                        result,
+                        "evidence",
+                        RuntimeError(
+                            f"{len(result.store)} finding(s), none traceable to a fetched page"
+                        ),
+                    )
+                stage_span.attributes.update(result.store.stats())
         result.timings["evidence"] = time.perf_counter() - started
         stage("evidence", "done")
 
@@ -280,7 +405,27 @@ class ResearchPipeline:
         stage("verify", "start")
         started = time.perf_counter()
         with tracer.span("verify", kind="stage") as stage_span:
-            if not cfg.verify:
+            if result.research is not None:
+                # Adaptive research verifies each round's new evidence as it
+                # lands and rescans conflicts over the accumulated verified
+                # set; doing it again here would double-charge the run.
+                if not cfg.verify:
+                    stage_span.attributes["skipped"] = True
+                    stage_span.attributes["reason"] = "verify disabled"
+                else:
+                    verification = result.verification
+                    stage_span.attributes["incremental"] = True
+                    if verification is not None:
+                        stage_span.attributes.update(
+                            {
+                                "verdicts": verification.counts(),
+                                "contradictions": len(
+                                    verification.contradictions
+                                ),
+                                "judge_errors": len(verification.errors),
+                            }
+                        )
+            elif not cfg.verify:
                 # The quote-in-page gate already ran above. Skipping only the
                 # support judge leaves citable, but unjudged, evidence: the
                 # writer still cannot invent a citation, and an offline rejudge
@@ -311,7 +456,10 @@ class ResearchPipeline:
         # ---- write --------------------------------------------------------- #
         stage("write", "start")
         started = time.perf_counter()
-        gaps = [gap for sub_result in batch.results for gap in sub_result.gaps]
+        if result.research is not None:
+            gaps = list(result.research.context.gaps)
+        else:
+            gaps = [gap for sub_result in batch.results for gap in sub_result.gaps]
         with tracer.span("write", kind="stage") as stage_span:
             try:
                 result.report = await ReportWriter(
@@ -366,6 +514,23 @@ class ResearchPipeline:
             result.quality = quality
             for issue in quality.issues:
                 result.report.errors.append(Problem(issue.code, issue.detail))
+            partial_research = (
+                result.research is not None and result.research.partial
+            )
+            if partial_research:
+                partial_detail = result.research.partial_note()
+                result.report.warnings.append(
+                    Problem(
+                        "research_incomplete",
+                        partial_detail,
+                        severity="warning",
+                    )
+                )
+                if quality.status == "ok":
+                    quality.status = "limited"
+                note = f"research stopped early: {partial_detail}"
+                if note not in quality.notes:
+                    quality.notes.append(note)
             if quality.limited:
                 result.report.warnings.append(
                     Problem(
@@ -374,9 +539,12 @@ class ResearchPipeline:
                         severity="warning",
                     )
                 )
-            result.report.markdown = add_quality_note(
-                result.report.markdown, quality
-            )
+            markdown = add_quality_note(result.report.markdown, quality)
+            if partial_research:
+                markdown = add_research_note(
+                    markdown, result.research.partial_note()
+                )
+            result.report.markdown = markdown
             stage_span.attributes.update(
                 {
                     "words": result.report.word_count,
@@ -385,6 +553,7 @@ class ResearchPipeline:
                     "repaired": result.report.repaired,
                     "quality": quality.status,
                     "quality_notes": len(quality.notes),
+                    "partial_research": partial_research,
                 }
             )
         result.timings["write"] = time.perf_counter() - started
