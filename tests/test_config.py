@@ -22,6 +22,13 @@ ENV_NAMES = (
     "RA_CACHE_PATH",
     "RA_CACHE_TTL",
     "RA_TIMEOUT",
+    "RA_ADAPTIVE_RESEARCH_ENABLED",
+    "RA_RESEARCH_MAX_ROUNDS",
+    "RA_RESEARCH_MAX_FOLLOWUP_TASKS_PER_ROUND",
+    "RA_RESEARCH_MAX_SOURCES",
+    "RA_RESEARCH_MAX_FETCHES",
+    "RA_RESEARCH_MAX_PER_DOMAIN",
+    "RA_RESEARCH_TIME_BUDGET_S",
     "GROQ_API_KEY",
     "groq_api_key",
     "OPENAI_API_KEY",
@@ -109,6 +116,13 @@ def test_defaults_with_an_empty_environment(monkeypatch):
     assert settings.cache_ttl_s == 86_400
     assert settings.request_timeout == 20.0
     assert settings.provider_default_url() == "http://localhost:11434"
+    assert settings.adaptive_research_enabled is False
+    assert settings.research_max_rounds == 2
+    assert settings.research_max_followup_tasks_per_round == 3
+    assert settings.research_max_sources == 30
+    assert settings.research_max_fetches == 40
+    assert settings.research_max_per_domain == 5
+    assert settings.research_time_budget_s is None
 
 
 def test_all_documented_environment_variables_are_read(monkeypatch):
@@ -126,6 +140,13 @@ def test_all_documented_environment_variables_are_read(monkeypatch):
         RA_CACHE_PATH="tmp/alternate.sqlite3",
         RA_CACHE_TTL="120",
         RA_TIMEOUT="7.5",
+        RA_ADAPTIVE_RESEARCH_ENABLED="yes",
+        RA_RESEARCH_MAX_ROUNDS="3",
+        RA_RESEARCH_MAX_FOLLOWUP_TASKS_PER_ROUND="4",
+        RA_RESEARCH_MAX_SOURCES="12",
+        RA_RESEARCH_MAX_FETCHES="18",
+        RA_RESEARCH_MAX_PER_DOMAIN="2",
+        RA_RESEARCH_TIME_BUDGET_S="90.5",
     )
 
     assert settings.provider == "openrouter"
@@ -140,6 +161,13 @@ def test_all_documented_environment_variables_are_read(monkeypatch):
     assert settings.cache_path == "tmp/alternate.sqlite3"
     assert settings.cache_ttl_s == 120
     assert settings.request_timeout == 7.5
+    assert settings.adaptive_research_enabled is True
+    assert settings.research_max_rounds == 3
+    assert settings.research_max_followup_tasks_per_round == 4
+    assert settings.research_max_sources == 12
+    assert settings.research_max_fetches == 18
+    assert settings.research_max_per_domain == 2
+    assert settings.research_time_budget_s == 90.5
 
 
 @pytest.mark.parametrize(
@@ -259,6 +287,17 @@ def test_truthy_think_values_enable_thinking(monkeypatch, raw):
 @pytest.mark.parametrize("raw", ["", "0", "false", "no", "off", "anything"])
 def test_other_think_values_leave_thinking_off(monkeypatch, raw):
     assert env_settings(monkeypatch, RA_THINK=raw).think is False
+
+
+def test_adaptive_research_is_off_by_default_and_blank_budget_is_unlimited(
+    monkeypatch,
+):
+    assert (
+        env_settings(monkeypatch, RA_ADAPTIVE_RESEARCH_ENABLED="").adaptive_research_enabled
+        is False
+    )
+    assert env_settings(monkeypatch, RA_RESEARCH_TIME_BUDGET_S="").research_time_budget_s is None
+    assert env_settings(monkeypatch, RA_RESEARCH_TIME_BUDGET_S="0").research_time_budget_s is None
 
 
 # --------------------------------------------------------------------------- #

@@ -79,6 +79,15 @@ def build_pipeline(
             max_steps=max_steps,
             max_tokens=max_tokens,
             max_cost_usd=max_cost_usd,
+            adaptive_research=settings.adaptive_research_enabled,
+            research_max_rounds=settings.research_max_rounds,
+            research_max_followup_tasks_per_round=(
+                settings.research_max_followup_tasks_per_round
+            ),
+            research_max_sources=settings.research_max_sources,
+            research_max_fetches=settings.research_max_fetches,
+            research_max_per_domain=settings.research_max_per_domain,
+            research_time_budget_s=settings.research_time_budget_s,
         ),
     )
 
@@ -122,6 +131,16 @@ def create_app(
             "max_concurrency": security.max_concurrency,
             "max_tokens": security.max_tokens,
             "max_cost_usd": security.max_cost_usd,
+            "adaptive_research": getattr(
+                getattr(app.state.pipeline, "config", None),
+                "adaptive_research",
+                False,
+            ),
+            "research_max_rounds": getattr(
+                getattr(app.state.pipeline, "config", None),
+                "research_max_rounds",
+                1,
+            ),
         }
         try:
             yield

@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import Literal
 
 from .redaction import redact_text, register_secret
+from .retrieval.limits import (
+    DEFAULT_MAX_FETCHES,
+    DEFAULT_MAX_PER_DOMAIN,
+    DEFAULT_MAX_SOURCES,
+)
 
 Provider = Literal["ollama", "groq", "openai", "openrouter", "gemini"]
 
@@ -123,6 +128,15 @@ class Settings:
     cache_path: str = "cache/agent.sqlite3"
     cache_ttl_s: int = 86_400
     request_timeout: float = 20.0
+    # Adaptive research controller (Phase 2). Off by default until measured;
+    # every default is deliberately conservative.
+    adaptive_research_enabled: bool = False
+    research_max_rounds: int = 2
+    research_max_followup_tasks_per_round: int = 3
+    research_max_sources: int = DEFAULT_MAX_SOURCES
+    research_max_fetches: int = DEFAULT_MAX_FETCHES
+    research_max_per_domain: int = DEFAULT_MAX_PER_DOMAIN
+    research_time_budget_s: float | None = None
 
     def __post_init__(self) -> None:
         register_secret(self.api_key)
@@ -148,6 +162,25 @@ class Settings:
             cache_path=_env_str("RA_CACHE_PATH", "cache/agent.sqlite3"),
             cache_ttl_s=_env_int("RA_CACHE_TTL", 86_400),
             request_timeout=_env_float("RA_TIMEOUT", 20.0),
+            adaptive_research_enabled=_env_bool(
+                "RA_ADAPTIVE_RESEARCH_ENABLED", False
+            ),
+            research_max_rounds=_env_int("RA_RESEARCH_MAX_ROUNDS", 2),
+            research_max_followup_tasks_per_round=_env_int(
+                "RA_RESEARCH_MAX_FOLLOWUP_TASKS_PER_ROUND", 3
+            ),
+            research_max_sources=_env_int(
+                "RA_RESEARCH_MAX_SOURCES", DEFAULT_MAX_SOURCES
+            ),
+            research_max_fetches=_env_int(
+                "RA_RESEARCH_MAX_FETCHES", DEFAULT_MAX_FETCHES
+            ),
+            research_max_per_domain=_env_int(
+                "RA_RESEARCH_MAX_PER_DOMAIN", DEFAULT_MAX_PER_DOMAIN
+            ),
+            research_time_budget_s=(
+                _env_float("RA_RESEARCH_TIME_BUDGET_S", 0.0) or None
+            ),
         )
 
     @staticmethod
