@@ -107,6 +107,9 @@ __all__ = [
     "SupportJudgement",
     "VerificationReport",
     "apply_verification",
+    "judge_items",
+    "merge_verification_reports",
+    "scan_conflicts",
     "verify_store",
 ]
 
@@ -284,15 +287,19 @@ def apply_verification(
             item.trust = source_tier(item.url)
 
 
-async def verify_store(
+async def judge_items(
     client: LLMClient,
-    store: EvidenceStore,
+    items: Sequence[Evidence],
     *,
-    check_conflicts: bool = True,
     concurrency: int = 4,
 ) -> VerificationReport:
+    """Judge support for the supplied items, retrying transient failures.
+
+    Does not apply verdicts to a store and does not scan conflicts, so the
+    adaptive research loop can verify only the new evidence of each round and
+    then combine the reports.
+    """
     verifier = ClaimVerifier(client, concurrency=concurrency)
-    items = store.verified_items  # judging unverified quotes is wasted money
     report = await verifier.verify_items(items)
 
     # Free tiers drop calls under burst; retry the failures one at a time before
@@ -305,9 +312,50 @@ async def verify_store(
         report.judgements.update(second.judgements)
         report.errors.update(second.errors)
         report.usage += second.usage
+    return report
 
+
+async def scan_conflicts(
+    client: LLMClient,
+    items: Sequence[Evidence],
+    *,
+    concurrency: int = 4,
+) -> tuple[list[Contradiction], Usage]:
+    """Run the conflict scan over already verified items."""
+    verifier = ClaimVerifier(client, concurrency=concurrency)
+    return await verifier.find_conflicts(items)
+
+
+def merge_verification_reports(
+    target: VerificationReport,
+    update: VerificationReport,
+    *,
+    replace_conflicts: bool = False,
+) -> VerificationReport:
+    """Merge one round's verification into the accumulated report."""
+    target.judgements.update(update.judgements)
+    for evidence_id in update.judgements:
+        target.errors.pop(evidence_id, None)
+    target.errors.update(update.errors)
+    target.usage += update.usage
+    if replace_conflicts:
+        target.contradictions = list(update.contradictions)
+    return target
+
+
+async def verify_store(
+    client: LLMClient,
+    store: EvidenceStore,
+    *,
+    check_conflicts: bool = True,
+    concurrency: int = 4,
+) -> VerificationReport:
+    items = store.verified_items  # judging unverified quotes is wasted money
+    report = await judge_items(client, items, concurrency=concurrency)
     if check_conflicts:
-        conflicts, usage = await verifier.find_conflicts(items)
+        conflicts, usage = await scan_conflicts(
+            client, items, concurrency=concurrency
+        )
         report.contradictions = conflicts
         report.usage += usage
     apply_verification(store, report)
